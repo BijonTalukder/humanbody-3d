@@ -1,0 +1,673 @@
+// The "Body" view: one sculpted figure per sex. Every vertex knows its muscle group (a byte per vertex,
+// made by tools/classify.html), so a group can be lit up and clicked although the sculpt is one surface.
+import * as THREE from 'three';
+import { BODIES } from './bodies.js';
+import { GROUPS } from './groups.js';
+
+const N = GROUPS.length + 1; // 0 = no group (head, hands, feet)
+const INDEX = Object.fromEntries(GROUPS.map((g, i) => [g.id, i + 1]));
+
+export const bodyUniforms = {
+  uTime: { value: 0 },
+  uIdle: { value: 1 },
+  uW: { value: new Float32Array(N) }, // how strongly each group is lit, 0..1
+  uHi: { value: new THREE.Color(0xff5a1f) },
+  uCloth: { value: new THREE.Color(0x1d1f25) }, // gym wear
+  uCav: { value: 1 }, // how strongly the grooves between the muscles are drawn
+  uPart: { value: new THREE.Vector3(0, -1, 2) }, // one part of a group picked out: group index (0: none), from, to (of aPart)
+};
+
+const GLSL = /* glsl */ `
+attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart;
+uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart;
+uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck;
+varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn;
+vec3 rotX(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(d.x, k * d.y - s * d.z, s * d.y + k * d.z); }
+vec3 rotZ(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(k * d.x - s * d.y, s * d.x + k * d.y, d.z); }
+vec3 bodyIdle(vec3 p) {
+  float side = p.x < 0.0 ? -1.0 : 1.0;
+  vec3 S = vec3(uS.x * side, uS.yz), E = vec3(uE.x * side, uE.yz);
+  // arms: the elbow bends a little and lets go again, the arm swings from the shoulder, each side in its
+  // own time, like someone loosening up between sets
+  float ph = uTime * 0.85 + side * 0.9;
+  p = rotX(p, E, -(0.15 + 0.15 * sin(ph + 1.1)) * aArm.y * uIdle);
+  p = rotX(p, S, 0.085 * sin(ph) * aArm.x * uIdle);
+  p = rotZ(p, S, side * 0.045 * (0.5 + 0.5 * sin(uTime * 0.6 + side)) * aArm.x * uIdle);
+  // breathing: the ribcage widens forward, shoulders and head ride up
+  float trunk = (1.0 - aArm.x) * uIdle;
+  float e = 0.5 + 0.5 * sin(uTime * 1.5);
+  float wy = smoothstep(uChest.x - 0.14, uChest.x + 0.05, p.y) * (1.0 - smoothstep(uChest.y, uChest.y + 0.09, p.y));
+  float wx = 1.0 - smoothstep(uChest.w * 0.85, uChest.w * 1.25, abs(p.x));
+  float w = wy * wx * trunk;
+  p.z = uChest.z + (p.z - uChest.z) * (1.0 + 0.045 * e * w);
+  p.x *= 1.0 + 0.012 * e * w;
+  p.y += 0.005 * e * smoothstep(uChest.x - 0.05, uChest.y, p.y) * uIdle;
+  // head and neck: a slow look left and right, a slight nod
+  float inNeck = 1.0 - smoothstep(uNeck.y - 0.05, uNeck.y + 0.01, p.y);
+  float hw = smoothstep(uNeck.x, uNeck.y, p.y) * (1.0 - inNeck * smoothstep(uNeck.w, uNeck.w * 1.6, abs(p.x))) * trunk;
+  float yaw = (0.2 * sin(uTime * 0.37) + 0.07 * sin(uTime * 0.83 + 1.3)) * hw;
+  float pitch = 0.06 * sin(uTime * 0.51 + 0.7) * hw;
+  vec2 q = p.xz - vec2(0.0, uNeck.z);
+  float c = cos(yaw), s = sin(yaw);
+  p.xz = vec2(c * q.x + s * q.y, -s * q.x + c * q.y) + vec2(0.0, uNeck.z);
+  p = rotX(p, vec3(0.0, uNeck.x, uNeck.z), pitch);
+  // the weight shifts from one leg to the other, very slightly
+  p.x += 0.004 * sin(uTime * 0.6) * p.y * uIdle;
+  return p;
+}`;
+
+function landmarkUniforms(L) {
+  return {
+    uS: { value: new THREE.Vector3(...L.S) },
+    uE: { value: new THREE.Vector3(...L.E) },
+    uChest: { value: new THREE.Vector4(L.trunk[2] - 0.02, L.trunk[3], -0.03, L.S[0] * 0.85) },
+    uNeck: { value: new THREE.Vector4(L.trunk[4] - 0.01, L.chin + 0.03, -0.02, 0.07) },
+  };
+}
+const drawnMaterials = [];
+const partGeos = []; // the sculpts loaded so far (lightPart)
+let partShown = 0; // the group whose measure is in aPart
+const tone = { color: 0x8a8d92, roughness: 0.42 };
+/** The colour of the body surface (grey clay, bronze, skin): applies to both sculpts. */
+export function setBodyTone(color, roughness) {
+  tone.color = color; tone.roughness = roughness;
+  for (const m of drawnMaterials) { m.color.set(color); m.roughness = roughness; }
+}
+function material(own, source) {
+  const m = new THREE.MeshStandardMaterial({ color: tone.color, roughness: tone.roughness, metalness: 0 });
+  drawnMaterials.push(m);
+  if (source?.normalMap) {
+    m.normalMap = source.normalMap;
+    m.normalScale.copy(source.normalScale || new THREE.Vector2(1, 1)).multiplyScalar(1.15);
+  }
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, bodyUniforms, own);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${GLSL}`)
+      .replace(
+        '#include <project_vertex>',
+        `vFa = aFa; vFb = aFb;
+         vWa = aFa * vec4(uW[int(aGa.x + 0.5)], uW[int(aGa.y + 0.5)], uW[int(aGa.z + 0.5)], uW[int(aGa.w + 0.5)]);
+         vWb = aFb * vec4(uW[int(aGb.x + 0.5)], uW[int(aGb.y + 0.5)], uW[int(aGb.z + 0.5)], uW[int(aGb.w + 0.5)]);
+         vCav = aCav; vCloth = aCloth; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
+         vec4 mvPosition = vec4( transformed, 1.0 );
+         vec4 idleWorld = modelMatrix * mvPosition;
+         idleWorld.xyz = bodyIdle( idleWorld.xyz );
+         mvPosition = viewMatrix * idleWorld;
+         gl_Position = projectionMatrix * mvPosition;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform float uCav; uniform vec3 uPart; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;')
+      // Every group has one of eight channels, no two neighbours the same. A channel holds how much of its group
+      // is here: 1 inside, falling to 0 across the border. The strongest channel is the group of this pixel,
+      // which gives a flat fill with a sharp edge, and where the two strongest are level the border is drawn:
+      // a dark line about two pixels wide, round the groups that are lit (the chosen muscle, or those an exercise works).
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  float hCw = fwidth(vCloth) + 0.0001;
+  hCloth = smoothstep(0.5 - hCw, 0.5 + hCw, vCloth); // gym wear: a dark matte cloth; a lit muscle is coloured over it
+  diffuseColor.rgb = mix(diffuseColor.rgb, uCloth, hCloth);
+  float hF[8] = float[8](vFa.x, vFa.y, vFa.z, vFa.w, vFb.x, vFb.y, vFb.z, vFb.w);
+  float hW[8] = float[8](vWa.x, vWa.y, vWa.z, vWa.w, vWb.x, vWb.y, vWb.z, vWb.w);
+  int hI = 0, hJ = 0; float hA = -1.0, hB = -1.0;
+  for (int i = 0; i < 8; i++) { if (hF[i] > hA) { hB = hA; hJ = hI; hA = hF[i]; hI = i; } else if (hF[i] > hB) { hB = hF[i]; hJ = i; } }
+  float hD = hA - hB, hE = length(vec2(dFdx(hD), dFdy(hD))); // the slope itself: fwidth would make slanting lines thicker
+  float hPx = clamp(2.9 / length(vViewPosition), 0.55, 1.9); // thinner from afar, so the whole figure stays clean
+  float hLine = hE > 0.00001 ? 1.0 - smoothstep(hPx * 0.6, hPx * 1.25 + 0.35, hD / hE) : 0.0;
+  // only round what is lit, so one of the two groups that meet here has to be: the rest of the body stays clean
+  float hLit = step(0.1, max(hW[hI] / max(hA, 0.001), hW[hJ] / max(hB, 0.001)));
+  hLine *= hLit;
+  float hWt = clamp(hW[hI] / max(hA, 0.001), 0.0, 1.0);
+  // one part of the chosen group: it keeps the full colour, the rest of the group is the same colour but pale
+  // (not the yellow of a helping muscle), and a line is drawn between them
+  float pOn = step(0.3, vPartOn) * step(0.5, uPart.x) * step(0.9, hWt);
+  float pW = length(vec2(dFdx(vPart), dFdy(vPart))) + 0.00001;
+  float pIn = smoothstep(uPart.y - pW, uPart.y + pW, vPart) * (1.0 - smoothstep(uPart.z - pW, uPart.z + pW, vPart));
+  float pRest = pOn * (1.0 - pIn);
+  hLine = max(hLine, pOn * (1.0 - smoothstep(hPx * 0.6, hPx * 1.25 + 0.35, min(abs(vPart - uPart.y), abs(vPart - uPart.z)) / pW)));
+  float hHover = step(hWt, 0.1) * step(0.01, hWt); // a weight under 0.1 is the pointer resting on a group
+  // pale: on skin by letting the skin through; over the dark cloth that would turn it dark red, so there the
+  // colour itself is made pale
+  hAmt = hHover > 0.5 ? 0.0 : min(0.94, hWt * 2.4) * (1.0 - 0.66 * pRest * (1.0 - hCloth));
+  hCol = mix(vec3(1.0, 0.72, 0.16), uHi, smoothstep(0.5, 0.9, hWt)); // helpers amber, the main muscle red-orange
+  hCol = mix(hCol, vec3(0.5, 0.46, 0.45), 0.66 * pRest * hCloth);
+  diffuseColor.rgb = mix(diffuseColor.rgb, hCol, hAmt);
+  diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
+  diffuseColor.rgb *= 1.0 + uCav * (0.22 * max(-vCav, 0.0) - 0.62 * max(vCav, 0.0)) * (1.0 - 0.45 * hAmt);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.035, 0.06), hLine * 0.82);`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * hAmt * 0.12;');
+  };
+  return m;
+}
+
+// Picking: the figure moves on the GPU, so what is under the pointer is asked of the GPU as well. One
+// pixel is drawn with the same motion, its colour being the group and the side of the body.
+function pickMaterial(own) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...bodyUniforms, ...own },
+    vertexShader: `${GLSL}
+      flat varying vec2 vId;
+      void main() {
+        vCav = aCav; vCloth = 0.0;
+        vId = vec2(aGroup, position.x < 0.0 ? 0.0 : 1.0);
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        world.xyz = bodyIdle(world.xyz);
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }`,
+    fragmentShader: `flat varying vec2 vId; void main() { gl_FragColor = vec4(floor(vId.x + 0.5) / 255.0, vId.y, 0.0, 1.0); }`,
+  });
+}
+const pickTarget = new THREE.WebGLRenderTarget(1, 1);
+const pickCamera = new THREE.PerspectiveCamera();
+const pixel = new Uint8Array(4), clear = new THREE.Color();
+
+// Relief: how far each vertex lies below (+) or above (-) a smoothed copy of the surface, -1..1. The grooves
+// between muscles come out positive and are drawn darker, the bellies negative and a touch lighter, which is
+// what makes a sculpt read as "defined". Vertex count and order stay as they are (the group map needs them).
+function topology(geo) {
+  const pos = geo.attributes.position, nrm = geo.attributes.normal, n = pos.count;
+  const idx = geo.index ? geo.index.array : null, tris = (idx ? idx.length : n) / 3;
+  // vertices doubled along UV seams count as one
+  const weld = new Uint32Array(n), seen = new Map();
+  let m = 0;
+  for (let i = 0; i < n; i++) {
+    const k = `${Math.round(pos.getX(i) * 2e4)},${Math.round(pos.getY(i) * 2e4)},${Math.round(pos.getZ(i) * 2e4)}`;
+    let j = seen.get(k);
+    if (j === undefined) seen.set(k, (j = m++));
+    weld[i] = j;
+  }
+  const P = new Float32Array(m * 3), Nn = new Float32Array(m * 3);
+  for (let i = 0; i < n; i++) {
+    const j = weld[i] * 3;
+    P[j] = pos.getX(i); P[j + 1] = pos.getY(i); P[j + 2] = pos.getZ(i);
+    Nn[j] += nrm.getX(i); Nn[j + 1] += nrm.getY(i); Nn[j + 2] += nrm.getZ(i);
+  }
+  const T = new Uint32Array(tris * 3);
+  let edge = 0;
+  for (let t = 0; t < tris * 3; t++) T[t] = weld[idx ? idx[t] : t];
+  const step = Math.max(1, Math.floor(tris / 4000));
+  let cnt = 0;
+  for (let t = 0; t < tris; t += step, cnt++) {
+    const a = T[t * 3] * 3, b = T[t * 3 + 1] * 3;
+    edge += Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]);
+  }
+  edge /= cnt;
+  const deg = new Float32Array(m);
+  for (let t = 0; t < T.length; t++) deg[T[t]] += 2;
+  // one pass of averaging a field of `w` numbers per vertex with its neighbours
+  const blur = (src, w, passes) => {
+    let a = src, b = new Float32Array(src.length);
+    for (let it = 0; it < passes; it++) {
+      b.fill(0);
+      for (let t = 0; t < T.length; t += 3) {
+        const i0 = T[t] * w, i1 = T[t + 1] * w, i2 = T[t + 2] * w;
+        for (let c = 0; c < w; c++) {
+          const v0 = a[i0 + c], v1 = a[i1 + c], v2 = a[i2 + c];
+          b[i0 + c] += v1 + v2; b[i1 + c] += v0 + v2; b[i2 + c] += v0 + v1;
+        }
+      }
+      for (let j = 0; j < m; j++) {
+        const d = deg[j];
+        for (let c = 0; c < w; c++) b[j * w + c] = d ? 0.5 * a[j * w + c] + (0.5 * b[j * w + c]) / d : a[j * w + c];
+      }
+      [a, b] = [b, a === src ? new Float32Array(src.length) : a];
+    }
+    return a;
+  };
+  return { n, m, weld, P, Nn, T, edge, blur };
+}
+function relief(topo, depth) {
+  const { n, m, weld, P, Nn, edge, blur } = topo;
+  const passes = Math.round(THREE.MathUtils.clamp((0.02 / edge) ** 2 * 2, 8, 240));
+  const S = blur(P, 3, passes);
+  const d = new Float32Array(m);
+  for (let j = 0; j < m; j++) {
+    const k = j * 3, l = Math.hypot(Nn[k], Nn[k + 1], Nn[k + 2]) || 1;
+    d[j] = ((S[k] - P[k]) * Nn[k] + (S[k + 1] - P[k + 1]) * Nn[k + 1] + (S[k + 2] - P[k + 2]) * Nn[k + 2]) / l;
+  }
+  // a limb shrinks as a whole when smoothed: take that broad part out, keep what is local
+  const broad = blur(d, 1, passes), fine = blur(d, 1, 2);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = THREE.MathUtils.clamp((fine[weld[i]] - broad[weld[i]]) / depth, -1, 1);
+  return out;
+}
+
+const SMOOTH = 0.02; // metres
+const TOP = 4; // groups kept per vertex
+const CH = 8; // colour channels
+function soften(topo, ids, radius = SMOOTH, alone = null) {
+  const { n, m, weld, P, Nn, T } = topo;
+  const lab = new Uint8Array(m);
+  for (let i = 0; i < n; i++) lab[weld[i]] = ids[i];
+  // Each point takes the mean of the labels round it, weighted by distance in space and by the area each
+  // point stands for. Averaging along the mesh instead follows its triangles, and where those are uneven
+  // (her sculpt) the borders come out frayed however long it runs.
+  const area = new Float32Array(m), U = new Float32Array(m * 3);
+  for (let t = 0; t < T.length; t += 3) {
+    const a = T[t] * 3, b = T[t + 1] * 3, c = T[t + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    const ar = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 6;
+    area[T[t]] += ar; area[T[t + 1]] += ar; area[T[t + 2]] += ar;
+  }
+  for (let j = 0; j < m; j++) {
+    const l = Math.hypot(Nn[j * 3], Nn[j * 3 + 1], Nn[j * 3 + 2]) || 1;
+    U[j * 3] = Nn[j * 3] / l; U[j * 3 + 1] = Nn[j * 3 + 1] / l; U[j * 3 + 2] = Nn[j * 3 + 2] / l;
+  }
+  // Islands: a patch of a group that is small next to that group's main areas is a slip of the map or of the
+  // rules. It takes the label of what surrounds it.
+  {
+    const par = new Uint32Array(m).map((_, j) => j);
+    const find = (j) => { while (par[j] !== j) j = par[j] = par[par[j]]; return j; };
+    for (let t = 0; t < T.length; t += 3) for (let e = 0; e < 3; e++) {
+      const a = T[t + e], b = T[t + ((e + 1) % 3)];
+      if (lab[a] === lab[b]) { const ra = find(a), rb = find(b); if (ra !== rb) par[ra] = rb; }
+    }
+    const size = new Float32Array(m), most = new Float32Array(N);
+    for (let j = 0; j < m; j++) size[find(j)] += area[j];
+    for (let j = 0; j < m; j++) if (par[j] === j) most[lab[j]] = Math.max(most[lab[j]], size[j]);
+    const open = new Uint8Array(m);
+    let left = 0;
+    for (let j = 0; j < m; j++) {
+      const sz = size[find(j)], g = lab[j];
+      if (sz < (g ? Math.max(0.0003, 0.012 * most[g]) : 0.0004)) { open[j] = 1; left++; } // a few cm2: the sculpts are made of several shells, and a shell's share of a group is no slip
+    }
+    for (let pass = 0; left && pass < 200; pass++) {
+      const took = [];
+      for (let t = 0; t < T.length; t += 3) for (let e = 0; e < 3; e++) {
+        const a = T[t + e], b = T[t + ((e + 1) % 3)];
+        if (open[a] && !open[b]) took.push(a, lab[b]); else if (open[b] && !open[a]) took.push(b, lab[a]);
+      }
+      if (!took.length) break;
+      for (let k = 0; k < took.length; k += 2) if (open[took[k]]) { open[took[k]] = 0; lab[took[k]] = took[k + 1]; left--; }
+    }
+  }
+  const C = radius * 1.8, C2 = C * C;
+  const key = (x, y, z) => (Math.floor(x / C) + 512) * 1048576 + (Math.floor(y / C) + 8) * 1024 + Math.floor(z / C) + 512;
+  const grid = new Map();
+  for (let j = 0; j < m; j++) {
+    const k = key(P[j * 3], P[j * 3 + 1], P[j * 3 + 2]);
+    const cell = grid.get(k);
+    if (cell) cell.push(j); else grid.set(k, [j]);
+  }
+  const F = new Float32Array(m * N), solo = new Uint8Array(m);
+  if (alone) for (let i = 0; i < n; i++) if (alone[i]) solo[weld[i]] = 1;
+  // The sculpts are symmetric, the group map is not quite (it was made side by side): each point also takes
+  // what lies round its mirror image across the body, so both halves end up with the same borders.
+  // Where the two halves are not shaped alike (her hands), the mirror image has little round it and is left out.
+  const acc = new Float32Array(N);
+  const gather = (x, y, z, nx, ny, nz) => {
+    let sum = 0;
+    acc.fill(0);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+      const cell = grid.get(key(x + a * C, y + b * C, z + c * C));
+      if (cell) for (const o of cell) {
+        const d = (P[o * 3] - x) ** 2 + (P[o * 3 + 1] - y) ** 2 + (P[o * 3 + 2] - z) ** 2;
+        // not through to another surface that happens to be near (arm and ribs, the two thighs)
+        if (d < C2 && U[o * 3] * nx + U[o * 3 + 1] * ny + U[o * 3 + 2] * nz > 0.1) { const w = area[o] * (1 - d / C2) ** 2; acc[lab[o]] += w; sum += w; }
+      }
+    }
+    return sum;
+  };
+  for (let j = 0; j < m; j++) {
+    const x = P[j * 3], y = P[j * 3 + 1], z = P[j * 3 + 2], nx = U[j * 3], ny = U[j * 3 + 1], nz = U[j * 3 + 2];
+    const own = gather(x, y, z, nx, ny, nz) || 1;
+    for (let g = 0; g < N; g++) F[j * N + g] = acc[g] / own;
+    if (solo[j]) continue; // the hands are not posed alike, and the borders there are set by measure anyway
+    const far = gather(-x, y, z, -nx, ny, nz);
+    const like = smooth(Math.min(far / own, own / (far || 1)), 0.55, 0.9); // fades out, so no edge where it stops
+    if (like > 0) for (let g = 0; g < N; g++) F[j * N + g] += (like * acc[g]) / far;
+    F[j * N + lab[j]] += 1e-9; // never empty
+  }
+  // per point the four strongest groups and how much of each (adding up to 255): enough for the places where
+  // several groups meet, so the borders stay smooth there as well
+  const top = new Uint8Array(m * TOP * 2);
+  const gi = new Int32Array(TOP), gv = new Float32Array(TOP);
+  for (let j = 0; j < m; j++) {
+    gi.fill(0); gv.fill(0);
+    for (let c = 0; c < N; c++) {
+      const v = F[j * N + c];
+      let k = TOP;
+      while (k > 0 && v > gv[k - 1]) k--;
+      if (k < TOP) { for (let q = TOP - 1; q > k; q--) { gi[q] = gi[q - 1]; gv[q] = gv[q - 1]; } gi[k] = c; gv[k] = v; }
+    }
+    const sum = gv[0] + gv[1] + gv[2] + gv[3] || 1;
+    for (let k = 0; k < TOP; k++) { top[j * 8 + k] = gi[k]; top[j * 8 + 4 + k] = Math.round((255 * gv[k]) / sum); }
+  }
+  const out = new Uint8Array(n * TOP * 2);
+  for (let i = 0; i < n; i++) out.set(top.subarray(weld[i] * 8, weld[i] * 8 + 8), i * 8);
+  return out;
+}
+
+const smooth = THREE.MathUtils.smoothstep;
+function along(p, a, b) {
+  const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  const t = ((p.x - a[0]) * abx + (p.y - a[1]) * aby + (p.z - a[2]) * abz) / (abx * abx + aby * aby + abz * abz);
+  const d = Math.hypot(p.x - a[0] - abx * t, p.y - a[1] - aby * t, p.z - a[2] - abz * t);
+  return { t, d };
+}
+
+/** Loads the sculpt of one sex: { mesh, height, groupAt(hit), boxOf(group, x) }. */
+export async function loadBody(sex, loader) {
+  const B = BODIES[sex], L = B.landmarks;
+  const [gltf, bytes, baked, bakedSoft] = await Promise.all([
+    loader.loadAsync(B.file),
+    fetch(B.groups).then((r) => r.arrayBuffer()),
+    fetch(B.groups.replace('.groups.', '.relief.')).then((r) => (r.ok ? r.arrayBuffer() : null), () => null),
+    fetch(B.groups.replace('.groups.', '.soft.')).then((r) => (r.ok ? r.arrayBuffer() : null), () => null),
+  ]);
+  let src;
+  gltf.scene.traverse((o) => { if (o.isMesh) src = o; });
+  src.updateMatrixWorld(true);
+  const geo = src.geometry;
+  // same placing as the tool that made the group map: its height, feet on the floor, centred
+  geo.applyMatrix4(src.matrixWorld);
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox, k = B.height / (bb.max.y - bb.min.y);
+  geo.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
+  geo.scale(k, k, k);
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+
+  const pos = geo.attributes.position, ids = new Uint8Array(bytes);
+  if (ids.length !== pos.count) throw new Error(`group map of the ${sex} body does not fit its mesh (${ids.length} / ${pos.count})`);
+  const group = new Float32Array(pos.count), arm = new Float32Array(pos.count * 2);
+  const alone = new Uint8Array(pos.count); // not evened out with the other half of the body (soften)
+  const ARM = new Set([INDEX.biceps, INDEX.triceps, INDEX.forearms, INDEX.shoulders]);
+  const TRUNK = new Set([INDEX.chest, INDEX.lats, INDEX.midback, INDEX.obliques]);
+  const nrm = geo.attributes.normal;
+  const boxes = Array.from({ length: N }, () => [new THREE.Box3(), new THREE.Box3()]); // per group: x < 0, x > 0
+  const p = new THREE.Vector3(), q = new THREE.Vector3(), R = B.regions;
+  // the upper arm's axis, the direction across it that faces forward, and the one that faces away from the body
+  const armLen = Math.hypot(L.E[0] - L.S[0], L.E[1] - L.S[1], L.E[2] - L.S[2]);
+  const armAx = [(L.E[0] - L.S[0]) / armLen, (L.E[1] - L.S[1]) / armLen, (L.E[2] - L.S[2]) / armLen];
+  const fz = [-armAx[2] * armAx[0], -armAx[2] * armAx[1], 1 - armAx[2] * armAx[2]], fl = Math.hypot(...fz);
+  const armFront = fz.map((v) => v / fl);
+  const armOut = [armFront[1] * armAx[2] - armFront[2] * armAx[1], armFront[2] * armAx[0] - armFront[0] * armAx[2], armFront[0] * armAx[1] - armFront[1] * armAx[0]];
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i);
+    q.set(Math.abs(p.x), p.y, p.z);
+    const u = along(q, L.S, L.E), f = along(q, L.E, L.W);
+    // the hand has no group, and whatever lies along the forearm is forearm (the map has a few strays there)
+    const hand = f.t > 1 && f.d < 0.15;
+    if (f.t > 0.55 && f.d < 0.16) alone[i] = 1;
+    if (hand) ids[i] = 0;
+    else if (f.t > 0.25 && f.d < 0.1 && !ARM.has(ids[i])) ids[i] = INDEX.forearms;
+    // upper arm and forearm part at the elbow, along the arm
+    if (!hand && u.d < 0.13 && f.d < 0.13) {
+      const cut = L.elbow ?? 0.96;
+      if (ids[i] === INDEX.forearms && u.t < cut) ids[i] = INDEX.biceps; // front or back is settled below
+      else if ((ids[i] === INDEX.biceps || ids[i] === INDEX.triceps) && u.t >= cut) ids[i] = INDEX.forearms;
+    }
+    // nor does a muscle of the trunk run down the outside of the upper arm
+    if (TRUNK.has(ids[i]) && u.t > 0.12 && u.t < 1.05 && u.d < L.rArm[0] * 1.5 && q.x - (L.S[0] + (L.E[0] - L.S[0]) * u.t) > (u.t > 0.3 ? -1 : -0.02)) {
+      ids[i] = u.t < 0.3 ? INDEX.shoulders : nrm.getZ(i) > 0 ? INDEX.biceps : INDEX.triceps;
+    }
+    // an arm muscle does not sit on the ribs under the armpit, and the rear of the shoulder stops at the shoulder blade
+    if (ids[i] === INDEX.biceps || ids[i] === INDEX.triceps) {
+      // how far the point lies from the arm's axis towards the body: the ribs lie further in than the inside of the arm
+      const k = u.t * armLen, inward = -((q.x - L.S[0] - armAx[0] * k) * armOut[0] + (q.y - L.S[1] - armAx[1] * k) * armOut[1] + (q.z - L.S[2] - armAx[2] * k) * armOut[2]);
+      // ... and face away from the body, where the inside of the arm faces it
+      const faceOut = nrm.getX(i) * Math.sign(p.x || 1) * armOut[0] + nrm.getY(i) * armOut[1] + nrm.getZ(i) * armOut[2];
+      if (u.t < 0.08 || u.d > L.rArm[0] * 1.7 || (u.t < 0.7 && inward > L.rArm[0] * 0.5 && faceOut > 0.2)) ids[i] = p.z > L.S[2] + 0.04 ? INDEX.chest : INDEX.lats;
+    }
+    if (ids[i] === INDEX.shoulders && p.z < L.S[2] && q.x < L.S[0] - (L.deltBack ?? 0.045)) ids[i] = INDEX.midback;
+    if (ids[i] === INDEX.shoulders && p.z < L.S[2] && q.x < L.S[0] && p.y < L.S[1] - 0.06) ids[i] = INDEX.lats;
+    // the lats end at the armpit: what the map carried on to the back of the arm is arm
+    if (ids[i] === INDEX.lats && u.t > 0) {
+      // (the ribs under the armpit lie as near the arm's axis as the arm's own skin, but further in and facing out)
+      const k = u.t * armLen, inward = -((q.x - L.S[0] - armAx[0] * k) * armOut[0] + (q.y - L.S[1] - armAx[1] * k) * armOut[1] + (q.z - L.S[2] - armAx[2] * k) * armOut[2]);
+      const faceOut = nrm.getX(i) * Math.sign(p.x || 1) * armOut[0] + nrm.getY(i) * armOut[1] + nrm.getZ(i) * armOut[2];
+      const ribs = inward > L.rArm[0] * 0.5 && faceOut > 0.2;
+      if ((u.d < L.rArm[0] * 1.5 && q.x > L.S[0] + 0.02) || (u.d < L.rArm[0] * 1.35 && u.t > 0.12 && !ribs)) ids[i] = u.t < 0.14 ? INDEX.shoulders : INDEX.triceps;
+    }
+    // Front and back of the upper arm by the angle round its axis: the map let the biceps run round the outside
+    // and striped the inside. The shoulder ends in a point on the outside of the arm, higher up on the inside.
+    if (ids[i] === INDEX.biceps || ids[i] === INDEX.triceps || (ids[i] === INDEX.shoulders && u.t > 0.1 && u.d < L.rArm[0] * 1.7)) {
+      const rx = q.x - L.S[0] - armAx[0] * u.t * armLen, ry = q.y - L.S[1] - armAx[1] * u.t * armLen, rz = q.z - L.S[2] - armAx[2] * u.t * armLen;
+      const ang = Math.atan2(rx * armOut[0] + ry * armOut[1] + rz * armOut[2], rx * armFront[0] + ry * armFront[1] + rz * armFront[2]);
+      const delt = (L.delt?.[0] ?? 0.14) + (L.delt?.[1] ?? 0.3) * ((1 + Math.sin(ang)) / 2) ** 1.5; // how far down the arm, by side
+      ids[i] = u.t < delt ? INDEX.shoulders : Math.abs(ang - (B.armSplit?.[0] ?? 0)) < (B.armSplit?.[1] ?? 1.5) ? INDEX.biceps : INDEX.triceps;
+    }
+    if (R) {
+      const nz = nrm.getZ(i), id = ids[i], A = R.abs, G = R.glutes, B2 = R.lowerback;
+      // abs: narrower towards the hips, rounded off under the chest
+      const ax = q.x / (A.w * (0.74 + 0.26 * smooth(p.y, A.y[0], A.y[0] + 0.1)));
+      const ay = (p.y - (A.y[0] + A.y[1]) / 2) / ((A.y[1] - A.y[0]) / 2), ox = q.x / A.w;
+      const shape = A.oval ? ox * ox * Math.sqrt(ox) + Math.abs(ay) ** 3 < 1 : ax < 1 && p.y > A.y[0] && p.y < A.y[1] - 0.04 * ax * ax;
+      const inAbs = nz > 0.15 && p.z > -0.02 && shape && !(A.z && p.z > A.z && p.y > A.y[1] - 0.08);
+      if (inAbs && (id === INDEX.abs || id === INDEX.obliques || id === INDEX.chest || !id)) ids[i] = INDEX.abs;
+      else if (id === INDEX.abs && !inAbs) ids[i] = p.y <= A.y[0] ? 0 : p.y >= A.y[1] - 0.08 ? INDEX.chest : INDEX.obliques;
+      // glutes: the front edge is a curve round the hip, furthest forward at mid height
+      const gPhi = Math.atan2(p.z, q.x), gb = G ? (p.y - (G.y[0] + G.y[1]) / 2) / ((G.y[1] - G.y[0]) / 2) : 0;
+      const gIn = G && p.z < 0 && p.y > G.y[0] && p.y < G.y[1] && (G.phi === undefined ? nz < -0.1 && q.x < G.w : gPhi < G.phi - G.round * Math.abs(gb) ** 2.4);
+      if (gIn) ids[i] = INDEX.glutes;
+      else if (G && G.phi !== undefined && id === INDEX.glutes && !hand && p.y < G.y[1] + 0.02) ids[i] = p.y > (R.abductors?.y[0] ?? G.y[0] + 0.05) ? INDEX.abductors : gPhi < -0.6 ? INDEX.hamstrings : INDEX.quads;
+      else if (B2) {
+        // lower back: wide at the hips, running to a point between the lats
+        const inBack = nz < -0.1 && p.z < 0 && p.y >= B2.y[0] && p.y < B2.y[1] && q.x < B2.w * (1 - 0.8 * ((p.y - B2.y[0]) / (B2.y[1] - B2.y[0])) ** 1.6);
+        if (inBack) ids[i] = INDEX.lowerback;
+        else if (ids[i] === INDEX.lowerback) ids[i] = p.y >= B2.y[1] ? INDEX.lats : p.y < B2.y[0] ? INDEX.glutes : p.y > B2.y[0] + 0.1 ? INDEX.lats : INDEX.obliques;
+      }
+    }
+    // legs: the inner thigh stays inside the line from hip to knee and below the crotch, and what is thigh
+    // and what is calf is settled by the height of the knee
+    {
+      const id = ids[i], nz = nrm.getZ(i), t = (L.H[1] - p.y) / (L.H[1] - L.K[1]);
+      const axis = L.H[0] + (L.K[0] - L.H[0]) * t;
+      if (id === INDEX.adductors) {
+        if (p.y > L.crotch + 0.03) ids[i] = nz < 0 ? INDEX.glutes : 0;
+        else if (q.x > axis + 0.005 || (nz > 0.55 && q.x > axis - 0.035)) ids[i] = nz < -0.2 ? INDEX.hamstrings : INDEX.quads;
+      } else if (id === INDEX.hamstrings && p.y < L.K[1] - 0.035) ids[i] = INDEX.calves;
+      else if (id === INDEX.calves && p.y > L.K[1] + 0.035) ids[i] = INDEX.hamstrings;
+      else if (id === INDEX.quads && p.y < L.K[1] - 0.075) ids[i] = 0;
+    }
+    // more by measure, where the map was ragged or left bare (bodies.js: regions)
+    if (R) {
+      const nz = nrm.getZ(i), onArm = hand || (f.t > -0.15 && f.d < 0.13) || (u.t > 0.25 && u.d < L.rArm[0] * 1.6);
+      const t = (L.H[1] - p.y) / (L.H[1] - L.K[1]);
+      // angle round the thigh: 0 in front, 90 outside, -90 inside
+      const th = (Math.atan2(q.x - (L.H[0] + (L.K[0] - L.H[0]) * t), p.z - (L.H[2] + (L.K[2] - L.H[2]) * t)) * 180) / Math.PI;
+      const phi = Math.atan2(p.z, q.x); // round the trunk: 0 at the side, positive to the front
+      const AD = R.adductors, GR = R.groin, AB = R.abductors, TR = R.traps, LT = R.lats, CF = R.chestFold;
+      let id = ids[i];
+      // the chest ends at the fold under it, which climbs towards the armpit
+      if (CF && id === INDEX.chest && !onArm && p.y < CF.y + CF.rise * Math.max(0, q.x - CF.x)) id = !R.abs?.oval && q.x < (R.abs?.w ?? 0) * 0.8 ? INDEX.abs : INDEX.obliques;
+      // and where it is given a width, it is filled out down to that line (under her breasts, to the hem of the top)
+      if (CF && CF.w && !onArm && nz > 0.1 && p.z > 0 && q.x < CF.w && p.y >= CF.y && p.y < CF.y + 0.1 && (id === INDEX.obliques || id === INDEX.abs || !id)) id = INDEX.chest;
+      if (AD && !onArm && p.y < L.crotch + 0.01 && t < 1 && (!id || id === INDEX.adductors || id === INDEX.quads || id === INDEX.hamstrings)) {
+        // rounded off towards the knee
+        const da = (th - (AD.th[0] + AD.th[1]) / 2) / ((AD.th[1] - AD.th[0]) / 2);
+        if (t < AD.t && Math.abs(da) ** 2.6 + Math.max(0, t / AD.t) ** 4 < 1) id = INDEX.adductors;
+        else if (id === INDEX.adductors) id = th >= AD.th[1] && th < 120 ? INDEX.quads : INDEX.hamstrings;
+      }
+      if (AD && id === INDEX.adductors && p.y >= L.crotch + 0.01) id = p.z > 0 ? 0 : INDEX.glutes; // strays above the crotch
+      if (GR && (id === INDEX.adductors || id === INDEX.quads) && p.y > GR.y[0] && p.y < GR.y[1] && p.z > GR.z && q.x < GR.w) id = 0;
+      if (AB && !onArm) {
+        // a rounded patch, not a box
+        const ha = (phi - (AB.phi[0] + AB.phi[1]) / 2) / ((AB.phi[1] - AB.phi[0]) / 2), hb = (p.y - (AB.y[0] + AB.y[1]) / 2) / ((AB.y[1] - AB.y[0]) / 2);
+        const inHip = Math.abs(ha) ** 2.6 + Math.abs(hb) ** 2.6 < 1 && q.x > AB.x;
+        if (inHip && id !== INDEX.glutes && id !== INDEX.abs) id = INDEX.abductors;
+        else if (id === INDEX.abductors && !inHip) id = ha > 1 ? 0 : Math.abs(hb) >= Math.abs(ha) ? (hb > 0 ? INDEX.obliques : phi < -0.6 ? INDEX.hamstrings : INDEX.quads) : ha < 0 ? (R.glutes?.phi === undefined ? INDEX.glutes : hb > 0 ? INDEX.obliques : phi < -0.6 ? INDEX.hamstrings : INDEX.quads) : hb > 0 ? INDEX.obliques : INDEX.quads;
+      }
+      // upper trapezius: the back of the neck and the top of the back, lower along the spine than at the shoulders
+      if (TR && nz < 0.25 && p.z < 0 && q.x < TR.w && p.y > TR.y[0] - TR.dip * (1 - q.x / TR.w) && p.y < TR.y[1]
+        && (!id || id === INDEX.midback || id === INDEX.traps || id === INDEX.neck)) id = INDEX.traps;
+      // lats: the outer and lower back, below a line that climbs from the spine to the armpit
+      if (LT && id === INDEX.midback && nz < 0.2 && p.y < LT.y + LT.rise * q.x) id = INDEX.lats;
+      if (LT && LT.low && !onArm) { // and round the back of the waist, down to the hips
+        // its front border on the flank: at the back by the waist, coming round to the side under the armpit
+        const front = LT.phi + (LT.front ?? 0.5) * smooth(p.y, LT.low, LT.low + 0.2);
+        if (id === INDEX.obliques && phi < front && nz < 0.3 && p.y > LT.low) id = INDEX.lats;
+        else if (id === INDEX.lats && (p.y <= LT.low || (phi > front + 0.04 && p.y < L.S[1] - 0.1))) id = INDEX.obliques;
+      }
+      ids[i] = id;
+    }
+  }
+  // the soft borders and the relief are baked (body-*.soft.bin, body-*.relief.bin); they are worked out here
+  // only if a file is missing
+  let topo;
+  let cav;
+  if (baked && baked.byteLength === pos.count) {
+    const b = new Uint8Array(baked);
+    cav = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) cav[i] = (b[i] - 128) / 127;
+  } else cav = relief((topo = topology(geo)), B.relief || 0.0035);
+  const soft = bakedSoft && bakedSoft.byteLength === pos.count * 8 ? new Uint8Array(bakedSoft) : soften((topo ||= topology(geo)), ids, B.smooth, alone);
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i);
+    q.set(Math.abs(p.x), p.y, p.z);
+    const u = along(q, L.S, L.E), f = along(q, L.E, L.W), hand = f.t > 1 && f.d < 0.15;
+    const g = soft[i * 8];
+    group[i] = g;
+    if (g) boxes[g][p.x < 0 ? 0 : 1].expandByPoint(p);
+    // by where it is as well as by its group: a point by the wrist that the border left outside the forearm
+    // would otherwise stay behind when the arm moves, and stick out
+    if (ARM.has(g) || ARM.has(ids[i]) || hand || (f.t > 0.5 && f.d < 0.15)) {
+      arm[i * 2] = hand ? 1 : smooth(u.t, 0.0, 0.45);
+      arm[i * 2 + 1] = hand ? 1 : smooth(f.t, -0.12, 0.12);
+    }
+  }
+  geo.setAttribute('aGroup', new THREE.BufferAttribute(group, 1));
+  // aPart: where a point lies within the group that is shown in parts (groups.js: parts), 0..1. One measure per
+  // such group, each worked out for every vertex, so that it runs on smoothly across the group's border; lightPart
+  // puts the one that is needed into the attribute.
+  // Chest: from its lower edge up to the collarbone, on a slant, as the upper chest runs down towards the armpit.
+  // Abs: from the bottom up. Biceps, triceps: round the arm, from the front over the outside to the back.
+  // Shoulder: round the joint as seen from above, from the front over the side to the back.
+  const measures = {}, armDeg = new Float32Array(pos.count), slant = new Float32Array(pos.count), high = new Float32Array(pos.count), round = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i);
+    q.set(Math.abs(p.x), p.y, p.z);
+    const k = along(q, L.S, L.E).t * armLen, rx = q.x - L.S[0] - armAx[0] * k, ry = q.y - L.S[1] - armAx[1] * k, rz = q.z - L.S[2] - armAx[2] * k;
+    armDeg[i] = (Math.atan2(rx * armOut[0] + ry * armOut[1] + rz * armOut[2], rx * armFront[0] + ry * armFront[1] + rz * armFront[2]) * 180) / Math.PI;
+    slant[i] = p.y + 0.3 * q.x; high[i] = p.y;
+    round[i] = Math.abs(Math.atan2(q.x - (L.S[0] - 0.07), p.z - L.S[2])) / Math.PI; // seen from above: 0 in front, 0.5 at the side, 1 behind
+  }
+  const spanOf = (g, v) => { let a = 9, b = -9; for (let i = 0; i < pos.count; i++) if (group[i] === g) { a = Math.min(a, v[i]); b = Math.max(b, v[i]); } return [a, b - a || 1]; };
+  const scaled = (g, v) => { const [a, d] = spanOf(g, v); return v.map((x) => (x - a) / d); };
+  measures[INDEX.chest] = scaled(INDEX.chest, slant);
+  measures[INDEX.abs] = scaled(INDEX.abs, high);
+  // the count starts where the group does not reach: behind for the biceps, inside-front for the triceps
+  measures[INDEX.biceps] = armDeg.map((d) => (d + 180) / 360);
+  measures[INDEX.triceps] = armDeg.map((d) => ((d < -60 ? d + 360 : d) + 60) / 360);
+  measures[INDEX.shoulders] = round;
+  geo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(pos.count), 1));
+  geo.userData.measures = measures;
+  partGeos.push(geo);
+  // channels: groups that meet anywhere get different ones (eight, so that none have to share)
+  const near = Array.from({ length: N }, () => new Float32Array(N));
+  for (let i = 0; i < pos.count; i++) {
+    for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) if (soft[i * 8 + 4 + b] > 5) {
+      const ga = soft[i * 8 + a], gb = soft[i * 8 + b];
+      near[ga][gb]++; near[gb][ga]++;
+    }
+  }
+  // groups with one group between them count as near as well, a little: a triangle can reach across a thin strip
+  const direct = near.map((r) => Float32Array.from(r));
+  for (let a = 0; a < N; a++) for (let b = 0; b < N; b++) if (a !== b) {
+    for (let c = 0; c < N; c++) if (c !== a && c !== b) near[a][b] += 0.02 * Math.min(direct[a][c], direct[c][b]);
+  }
+  const chanOf = new Int8Array(N).fill(-1);
+  const order = [...Array(N).keys()].sort((a, b) => near[b].filter((v) => v > 3).length - near[a].filter((v) => v > 3).length);
+  for (const g of order) {
+    const cost = new Float32Array(CH);
+    for (let h = 0; h < N; h++) if (h !== g && chanOf[h] >= 0) cost[chanOf[h]] += near[g][h];
+    chanOf[g] = cost.indexOf(Math.min(...cost));
+  }
+  // per vertex and channel: how much of the surface there belongs to it, and which group that is
+  const fa = new Float32Array(pos.count * 4), fb = new Float32Array(pos.count * 4);
+  const ga = new Float32Array(pos.count * 4), gb = new Float32Array(pos.count * 4);
+  const F6 = new Float32Array(CH), G6 = new Float32Array(CH), V6 = new Float32Array(CH);
+  let clash = 0;
+  const clashes = {};
+  for (let i = 0; i < pos.count; i++) {
+    F6.fill(0); G6.fill(0); V6.fill(0);
+    for (let k = 0; k < 4; k++) {
+      const g = soft[i * 8 + k], v = soft[i * 8 + 4 + k] / 255, c = chanOf[g];
+      if (!v) continue;
+      if (V6[c] > 0.02 && v > 0.02 && G6[c] !== g) { clash++; const key = Math.min(g, G6[c]) + '-' + Math.max(g, G6[c]); clashes[key] = (clashes[key] || 0) + 1; }
+      F6[c] += v;
+      if (v > V6[c]) { V6[c] = v; G6[c] = g; }
+    }
+    fa.set(F6.subarray(0, 4), i * 4); fb.set(F6.subarray(4, 8), i * 4);
+    ga.set(G6.subarray(0, 4), i * 4); gb.set(G6.subarray(4, 8), i * 4);
+  }
+  geo.setAttribute('aFa', new THREE.BufferAttribute(fa, 4));
+  geo.setAttribute('aFb', new THREE.BufferAttribute(fb, 4));
+  geo.setAttribute('aGa', new THREE.BufferAttribute(ga, 4));
+  geo.setAttribute('aGb', new THREE.BufferAttribute(gb, 4));
+  geo.userData.clash = clash; geo.userData.clashes = clashes; geo.userData.chanOf = chanOf; // vertices where two groups had to share a channel (debug)
+  geo.userData.soft = soft;
+  geo.userData.ids = ids; // labels before the borders are softened (debug views)
+  geo.setAttribute('aArm', new THREE.BufferAttribute(arm, 2));
+  // gym wear: 1 inside, 0 outside, passing 0.5 on the hem (a few millimetres wide, so the hem is a clean line)
+  const cloth = new Float32Array(pos.count), W = B.cloth;
+  if (W) {
+    const band = (y, lo, hi) => Math.min(y - lo, hi - y) / 0.008 + 0.5;
+    for (let i = 0; i < pos.count; i++) {
+      p.fromBufferAttribute(pos, i);
+      q.set(Math.abs(p.x), p.y, p.z);
+      const u = along(q, L.S, L.E), offArm = u.t > 0.02 ? (u.d - W.arm) / 0.008 + 0.5 : 1;
+      const top = Math.min(band(p.y, W.top[0], W.top[1]), (W.halfWidth - q.x) / 0.008 + 0.5, offArm);
+      cloth[i] = THREE.MathUtils.clamp(Math.max(top, band(p.y, W.shorts[0], W.shorts[1])), 0, 1);
+    }
+  }
+  geo.setAttribute('aCloth', new THREE.BufferAttribute(cloth, 1));
+  geo.setAttribute('aCav', new THREE.BufferAttribute(cav, 1));
+
+  const own = landmarkUniforms(L);
+  const drawn = material(own, src.material), picking = pickMaterial(own);
+  const mesh = new THREE.Mesh(geo, drawn);
+  mesh.frustumCulled = false;
+  mesh.name = `body-${sex}`;
+  return {
+    mesh,
+    height: B.height,
+    /** The group at a point of the canvas (CSS pixels from its top left, of w x h): { id, side } or null. */
+    pick(renderer, camera, x, y, w, h) {
+      pickCamera.copy(camera, false);
+      const v = camera.view?.enabled ? camera.view : null;
+      pickCamera.setViewOffset(w, h, (v ? v.offsetX : 0) + x, (v ? v.offsetY : 0) + y, 1, 1);
+      const target = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
+      renderer.getClearColor(clear);
+      mesh.material = picking;
+      renderer.setRenderTarget(pickTarget);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear();
+      renderer.render(mesh, pickCamera);
+      renderer.readRenderTargetPixels(pickTarget, 0, 0, 1, 1, pixel);
+      mesh.material = drawn;
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(clear, alpha);
+      const g = pixel[3] ? pixel[0] : 0;
+      return g && g < N ? { id: GROUPS[g - 1].id, side: pixel[1] > 127 ? 1 : -1 } : null;
+    },
+    /** Where a group lies; on the side of x when its two halves are apart (an arm, a leg). */
+    boxOf(id, x = 0) {
+      const [l, r] = boxes[INDEX[id]];
+      if (l.isEmpty() && r.isEmpty()) return null;
+      const apart = !l.isEmpty() && !r.isEmpty() && r.min.x - l.max.x > 0.06;
+      if (apart && x) return (x < 0 ? l : r).clone();
+      return l.clone().union(r);
+    },
+  };
+}
+
+/** weights: { groupId: 0..1 } */
+/** Picks out one part of a group (range of aPart: [from, to]), or none. */
+export function lightPart(groupId, range) {
+  const g = groupId && range ? INDEX[groupId] : 0;
+  if (!g) return void bodyUniforms.uPart.value.set(0, -1, 2);
+  if (g !== partShown) {
+    for (const geo of partGeos) if (geo.userData.measures[g]) { geo.attributes.aPart.array.set(geo.userData.measures[g]); geo.attributes.aPart.needsUpdate = true; }
+    partShown = g;
+  }
+  bodyUniforms.uPart.value.set(g, range[0], range[1]);
+}
+export function lightGroups(weights) {
+  const w = bodyUniforms.uW.value;
+  w.fill(0);
+  for (const id in weights) if (INDEX[id]) w[INDEX[id]] = weights[id];
+}

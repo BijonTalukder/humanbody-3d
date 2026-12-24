@@ -1,0 +1,978 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { BODIES } from './bodies.js';
+import { GROUP_BY_ID, groupOf, parseName, partOf } from './groups.js';
+import { bodyUniforms, lightGroups, lightPart, loadBody, setBodyTone } from './body.js';
+import { equipmentLabel, groupsOf, listFor, loadExercises, weightsFor } from './workouts.js';
+import { ROLE_COLORS, demoState, setDemoPlaying, setDemoSpeed, showDemo, stopDemo, updateDemo } from './demo.js';
+
+const $ = (id) => document.getElementById(id);
+const HEIGHT = 1.75; // metres, the male figure
+const FEMALE_SCALE = 0.94;
+const FOV = 35;
+
+// ---------------------------------------------------------------- renderer
+const canvas = $('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0d12);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.4;
+
+const camera = new THREE.PerspectiveCamera(FOV, 1, 0.02, 50);
+camera.position.set(0, 1.0, 4.2);
+
+const key = new THREE.DirectionalLight(0xfff1e6, 1.9);
+const fill = new THREE.DirectionalLight(0xa9c4ff, 0.5);
+const rim = new THREE.DirectionalLight(0xffffff, 1.3);
+// Lights ride on the camera so a muscle is lit the same from every side.
+key.position.set(-1.4, 1.8, 2.2);
+fill.position.set(2.2, 0.2, 1.4);
+rim.position.set(0.6, 1.6, -2.6);
+camera.add(key, fill, rim, key.target, fill.target, rim.target);
+const kick = new THREE.DirectionalLight(0xbfd4ff, 0); // second edge light, Body view only
+camera.add(kick, kick.target);
+const sky = new THREE.HemisphereLight(0xffffff, 0x1a1410, 0.25);
+scene.add(camera, sky);
+// The anatomy view is lit evenly so every structure reads. The gym body is lit from the side and from behind,
+// with little fill: light that rakes across the surface is what shows the cut of a muscle.
+const RIGS = {
+  muscles: { key: [-1.4, 1.8, 2.2, 1.9, 0xfff1e6], fill: [2.2, 0.2, 1.4, 0.5, 0xa9c4ff], rim: [0.6, 1.6, -2.6, 1.3, 0xffffff], kick: [-2, 1, -2, 0, 0xffffff], sky: 0.25 },
+  // gym mood: a warm lamp from the front left, an amber edge from behind on one side, a cold one on the other
+  body: { key: [-2.7, 2.3, 1.15, 3.1, 0xffe8d0], fill: [2.4, -0.3, 1.6, 0.3, 0x9db8ff], rim: [2.6, 1.5, -1.9, 3.0, 0xffa25e], kick: [-2.4, 0.6, -2.3, 2.3, 0x6f9dff], sky: 0.07 },
+};
+// The stage of the Body view: a dark backdrop that is lighter behind the figure, and a pool of warm light
+// on the floor with the figure's shadow in it.
+function paint(size, draw) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const backdrop = paint(512, (g, n) => {
+  const r = g.createRadialGradient(n / 2, n * 0.42, 0, n / 2, n * 0.42, n * 0.75);
+  r.addColorStop(0, '#2b2f38'); r.addColorStop(0.45, '#15171c'); r.addColorStop(1, '#050608');
+  g.fillStyle = r; g.fillRect(0, 0, n, n);
+});
+const flat = new THREE.Color(0x0a0d12);
+const stage = new THREE.Mesh(
+  new THREE.CircleGeometry(2.2, 64),
+  new THREE.MeshBasicMaterial({
+    transparent: true, depthWrite: false, toneMapped: false,
+    map: paint(512, (g, n) => {
+      const h = n / 2;
+      let r = g.createRadialGradient(h, h, 0, h, h, h);
+      r.addColorStop(0, 'rgba(255,176,120,0.30)'); r.addColorStop(0.35, 'rgba(255,150,90,0.12)'); r.addColorStop(1, 'rgba(255,140,80,0)');
+      g.fillStyle = r; g.fillRect(0, 0, n, n);
+      r = g.createRadialGradient(h, h, 0, h, h, h * 0.2);
+      r.addColorStop(0, 'rgba(0,0,0,0.75)'); r.addColorStop(1, 'rgba(0,0,0,0)');
+      g.save(); g.translate(h, h); g.scale(1.6, 1); g.translate(-h, -h); g.fillStyle = r; g.fillRect(0, 0, n, n); g.restore();
+    }),
+  }),
+);
+stage.rotation.x = -Math.PI / 2;
+stage.position.y = 0.002;
+stage.renderOrder = -1;
+scene.add(stage);
+function applyRig(name) {
+  const R = RIGS[name], L = { key, fill, rim, kick };
+  for (const k in L) { L[k].position.set(R[k][0], R[k][1], R[k][2]); L[k].intensity = R[k][3]; L[k].color.set(R[k][4]); }
+  sky.intensity = R.sky;
+}
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 0.22;
+controls.maxDistance = 6.5;
+controls.zoomSpeed = 0.9;
+controls.target.set(0, 0.9, 0);
+
+// ---------------------------------------------------------------- idle motion (vertex shader)
+// The model has no skeleton to animate, so breathing and the small head movement are done on the
+// world position of every vertex: a few millimetres, so clicks still land where the eye sees them.
+const idle = {
+  uTime: { value: 0 },
+  uIdle: { value: 1 },
+  uChest: { value: new THREE.Vector4(1.1, 1.42, -0.02, 0.17) }, // y0, y1, pivot z, half width
+  uNeck: { value: new THREE.Vector4(1.47, 1.58, 0.0, 0.1) }, // y0, y1, pivot z, half width
+  uArm: { value: new THREE.Vector4(0.2, 0.24, 0.94, 1.12) }, // where the arm begins beside ribs, beside hips; the heights between which that changes
+  uShoulder: { value: new THREE.Vector2(1.42, 0.0) }, // pivot y, z
+  uElbow: { value: new THREE.Vector2(1.1, 0.0) }, // pivot y, z
+};
+const IDLE_GLSL = /* glsl */ `
+uniform float uTime; uniform float uIdle; uniform vec4 uChest; uniform vec4 uNeck; uniform vec4 uArm; uniform vec2 uShoulder; uniform vec2 uElbow;
+vec3 idleDeform(vec3 p) {
+  // arms: a loose swing from the shoulder and a slow bend of the elbow, each side in its own time,
+  // like someone shaking out between sets
+  float side = p.x < 0.0 ? -1.0 : 1.0;
+  float ax = abs(p.x);
+  float armFrom = mix(uArm.y, uArm.x, smoothstep(uArm.z, uArm.w, p.y));
+  float aw = smoothstep(armFrom * 0.92, armFrom * 1.08, ax) * (1.0 - smoothstep(uShoulder.x - 0.04, uShoulder.x + 0.05, p.y)) * uIdle;
+  float ph = uTime * 0.85 + side * 0.9;
+  float bend = -(0.11 + 0.11 * sin(ph + 1.1)) * aw * (1.0 - smoothstep(uElbow.x - 0.035, uElbow.x + 0.035, p.y));
+  vec2 a = vec2(p.y - uElbow.x, p.z - uElbow.y);
+  float ca = cos(bend), sa = sin(bend);
+  a = vec2(ca * a.x - sa * a.y, sa * a.x + ca * a.y);
+  p.y = uElbow.x + a.x; p.z = uElbow.y + a.y;
+  float swing = 0.055 * sin(ph) * aw;
+  a = vec2(p.y - uShoulder.x, p.z - uShoulder.y);
+  ca = cos(swing); sa = sin(swing);
+  a = vec2(ca * a.x - sa * a.y, sa * a.x + ca * a.y);
+  p.y = uShoulder.x + a.x; p.z = uShoulder.y + a.y;
+
+  float e = 0.5 + 0.5 * sin(uTime * 1.5);
+  // breathing: the ribcage widens forward, the shoulders and head ride up a little
+  float wy = smoothstep(uChest.x - 0.14, uChest.x + 0.05, p.y) * (1.0 - smoothstep(uChest.y, uChest.y + 0.09, p.y));
+  float wx = 1.0 - smoothstep(uChest.w * 0.85, uChest.w * 1.25, abs(p.x));
+  float w = wy * wx * uIdle;
+  p.z = uChest.z + (p.z - uChest.z) * (1.0 + 0.040 * e * w);
+  p.x *= 1.0 + 0.012 * e * w;
+  p.y += 0.0045 * e * smoothstep(uChest.x - 0.05, uChest.y, p.y) * uIdle;
+  // head and neck: slow look left/right and a slight nod
+  float inNeck = 1.0 - smoothstep(uNeck.y - 0.05, uNeck.y + 0.01, p.y);
+  float hw = smoothstep(uNeck.x, uNeck.y, p.y) * (1.0 - inNeck * smoothstep(uNeck.w, uNeck.w * 1.6, abs(p.x))) * uIdle;
+  float yaw = (0.11 * sin(uTime * 0.37) + 0.05 * sin(uTime * 0.83 + 1.3)) * hw;
+  float pitch = 0.035 * sin(uTime * 0.51 + 0.7) * hw;
+  vec2 q = p.xz - vec2(0.0, uNeck.z);
+  float c = cos(yaw), s = sin(yaw);
+  p.xz = vec2(c * q.x + s * q.y, -s * q.x + c * q.y) + vec2(0.0, uNeck.z);
+  vec2 r = vec2(p.y - uNeck.x, p.z - uNeck.z);
+  c = cos(pitch); s = sin(pitch);
+  r = vec2(c * r.x - s * r.y, s * r.x + c * r.y);
+  p.y = uNeck.x + r.x; p.z = uNeck.z + r.y;
+  // the whole body shifts its weight very slightly
+  p.x += 0.0035 * sin(uTime * 0.6) * p.y * uIdle;
+  return p;
+}`;
+function withIdle(material) {
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, idle);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${IDLE_GLSL}`)
+      .replace(
+        '#include <project_vertex>',
+        `vec4 mvPosition = vec4( transformed, 1.0 );
+         vec4 idleWorld = modelMatrix * mvPosition;
+         idleWorld.xyz = idleDeform( idleWorld.xyz );
+         mvPosition = viewMatrix * idleWorld;
+         gl_Position = projectionMatrix * mvPosition;`,
+      );
+  };
+  return material;
+}
+
+// ---------------------------------------------------------------- materials
+const mat = (color, roughness, extra = {}) => withIdle(new THREE.MeshStandardMaterial({ color, roughness, metalness: 0, ...extra }));
+const HIDDEN = new THREE.MeshBasicMaterial({ visible: false });
+// The chosen structure also glows faintly through whatever covers it, so a deep muscle can be found.
+const GLOW = withIdle(new THREE.MeshBasicMaterial({ color: 0xffc04a, transparent: true, opacity: 0.2, depthTest: false, depthWrite: false }));
+const glows = [];
+const KINDS = {
+  muscle: { label: 'Muscle', base: mat(0xb03b25, 0.44), on: mat(0xdf9a22, 0.42) },
+  tendon: { label: 'Tendon', base: mat(0xbfa695, 0.5), on: mat(0xecc56a, 0.45) },
+  ligament: { label: 'Ligament', base: mat(0xb3ab9c, 0.6), on: mat(0xecc56a, 0.45) },
+  cartilage: { label: 'Cartilage', base: mat(0x9fb0ba, 0.5), on: mat(0xecc56a, 0.45) },
+  bone: { label: 'Bone', base: mat(0xc4b9a2, 0.62), on: mat(0xe2aa3c, 0.5) },
+  teeth: { label: 'Tooth', base: mat(0xd8d3c6, 0.3), on: mat(0xe2aa3c, 0.4) },
+};
+// Two looks: "clay" is a grey sculpt with the chosen muscle in orange, "color" is the anatomy atlas look.
+const LOOKS = {
+  clay: {
+    background: 0x151517, exposure: 1.08, env: 0.5, glow: 0xff7a3c,
+    muscle: [0x8b8e93, 0xf2622a], tendon: [0x9c9fa3, 0xf79a63], ligament: [0x9c9fa3, 0xf79a63],
+    cartilage: [0x95989c, 0xf79a63], bone: [0xa9abae, 0xf2853f], teeth: [0xb9babc, 0xf2853f],
+  },
+  color: {
+    background: 0x0a0d12, exposure: 1.0, env: 0.4, glow: 0xffc04a,
+    muscle: [0xb03b25, 0xdf9a22], tendon: [0xbfa695, 0xecc56a], ligament: [0xb3ab9c, 0xecc56a],
+    cartilage: [0x9fb0ba, 0xecc56a], bone: [0xc4b9a2, 0xe2aa3c], teeth: [0xd8d3c6, 0xe2aa3c],
+  },
+};
+let look = localStorage.getItem('h3d-look') === 'color' ? 'color' : 'clay';
+let view = 'body'; // 'body': the sculpted gym body, 'muscles': every muscle and bone (Z-Anatomy)
+function applyLook() {
+  const L = LOOKS[view === 'body' ? 'clay' : look];
+  scene.background = view === 'body' ? backdrop : flat.set(L.background);
+  stage.visible = view === 'body';
+  renderer.toneMappingExposure = view === 'body' ? 0.98 : L.exposure;
+  scene.environmentIntensity = view === 'body' ? 0.12 : L.env;
+  applyRig(view === 'body' ? 'body' : 'muscles');
+  for (const k in KINDS) {
+    KINDS[k].base.color.set(L[k][0]);
+    KINDS[k].on.color.set(L[k][1]);
+  }
+  GLOW.color.set(L.glow);
+  document.documentElement.dataset.look = view === 'body' ? 'clay' : look;
+  $('btn-look').textContent = look === 'clay' ? 'Look: Clay' : 'Look: Color';
+}
+const MATERIAL_KIND = {
+  'Internal rotator': 'muscle', Trapezius: 'muscle', Diaphragm: 'muscle',
+  Tendon: 'tendon', Ligament: 'ligament', 'Articular capsule': 'ligament', Cartilage: 'cartilage',
+  Fascia: null, Bursa: null, // sheets and sacs that would cover the muscles
+};
+
+// ---------------------------------------------------------------- model state
+const root = new THREE.Group();
+scene.add(root);
+const records = []; // one per drawn mesh
+const structures = new Map(); // key -> { key, title, side, kind, system, parts:Set, records:[] }
+let definitions = {};
+let loaded = false;
+let sex = 'male';
+let selected = null; // structure
+let selectedPart = null; // part name, or null for the whole structure
+let isolated = false;
+const show = { muscular: true, skeletal: true };
+let pickables = [];
+root.visible = false;
+
+// The "Body" view and the workouts
+const bodies = {}; // sex -> promise of the loaded sculpt
+let body = null; // the one shown
+let ready = false; // the current view can be clicked
+let selGroup = null, selSide = 0; // chosen muscle group in the Body view, and on which side it was clicked
+let hoverGroup = null;
+let place = localStorage.getItem('h3d-place') === 'gym' ? 'gym' : 'home';
+let exercises = null; // the list, once loaded
+let exercise = null; // the one that is open
+let listLimit = 30;
+const figureHeight = () => (view === 'body' ? BODIES[sex].height : HEIGHT * (sex === 'female' ? FEMALE_SCALE : 1));
+
+function addSystem(gltfScene, system) {
+  root.add(gltfScene);
+  gltfScene.traverse((o) => {
+    if (!o.isMesh) return;
+    const raw = o.userData.za_name || o.userData.name || o.parent?.userData.za_name || o.parent?.userData.name || o.name;
+    const matName = o.material?.name || '';
+    let kind;
+    if (system === 'skeletal') kind = /teeth|dentine/i.test(matName) ? 'teeth' : /cartilage/i.test(matName) ? 'cartilage' : 'bone';
+    else kind = matName in MATERIAL_KIND ? MATERIAL_KIND[matName] : 'muscle';
+    o.frustumCulled = false; // the idle motion moves vertices on the GPU
+    if (!kind) {
+      o.material = HIDDEN;
+      return;
+    }
+    const { side, part, group } = parseName(raw);
+    const keyName = `${system}|${group}|${side}`;
+    let s = structures.get(keyName);
+    if (!s) structures.set(keyName, (s = { key: keyName, title: group, side, kind, system, parts: new Set(), records: [] }));
+    if (kind === 'muscle') s.kind = 'muscle';
+    s.parts.add(part);
+    const rec = { mesh: o, kind, part, structure: s, peeled: false, male: o.geometry, female: null };
+    o.userData.rec = rec;
+    s.records.push(rec);
+    records.push(rec);
+  });
+}
+
+// Scale to a known height, stand on the floor, face +Z.
+function normalise() {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const s = HEIGHT / size.y;
+  const c = box.getCenter(new THREE.Vector3());
+  root.scale.setScalar(s);
+  root.position.set(-c.x * s, -box.min.y * s, -c.z * s);
+  root.updateMatrixWorld(true);
+  const nose = structureBox(findStructure(/^(Nasalis|Nasal bone|Procerus)/i));
+  if (nose && nose.getCenter(new THREE.Vector3()).z < 0) {
+    root.rotation.y = Math.PI;
+    root.position.x *= -1;
+    root.position.z *= -1;
+    root.updateMatrixWorld(true);
+  }
+}
+
+function findStructure(re, side) {
+  for (const s of structures.values()) if (re.test(s.title) && (!side || s.side === side)) return s;
+  return null;
+}
+
+const _box = new THREE.Box3();
+function structureBox(s, part = null) {
+  if (!s) return null;
+  const box = new THREE.Box3();
+  for (const r of s.records) {
+    if (part && r.part !== part) continue;
+    const g = r.mesh.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    box.union(_box.copy(g.boundingBox).applyMatrix4(r.mesh.matrixWorld));
+  }
+  return box.isEmpty() ? null : box;
+}
+
+// Where the chest and the neck are, read from the model itself, for the idle motion.
+function measureLandmarks() {
+  root.updateMatrixWorld(true);
+  const pec = structureBox(findStructure(/^Pectoralis major/i));
+  const scm = structureBox(findStructure(/^Sternocleidomastoid/i));
+  const h = HEIGHT * (sex === 'female' ? FEMALE_SCALE : 1);
+  if (pec) {
+    const c = pec.getCenter(new THREE.Vector3());
+    idle.uChest.value.set(pec.min.y, pec.max.y, c.z - 0.1 * (h / HEIGHT), Math.max(Math.abs(pec.min.x), Math.abs(pec.max.x)) * 0.8);
+  } else idle.uChest.value.set(0.66 * h, 0.82 * h, -0.02, 0.17);
+  if (scm) {
+    const c = scm.getCenter(new THREE.Vector3());
+    idle.uNeck.value.set(scm.min.y + 0.01, scm.max.y, c.z - 0.02, 0.075 * (h / HEIGHT));
+  } else idle.uNeck.value.set(0.84 * h, 0.9 * h, 0, 0.075);
+  const k = sex === 'female' ? 0.9 * FEMALE_SCALE : 1;
+  idle.uArm.value.set(armStart * k, handStart * k, 0.54 * h, 0.64 * h);
+  const hum = structureBox(findStructure(/^Humerus/i));
+  if (hum) {
+    const c = hum.getCenter(new THREE.Vector3());
+    idle.uShoulder.value.set(hum.max.y - 0.03, c.z);
+    idle.uElbow.value.set(hum.min.y + 0.02, c.z);
+  }
+}
+
+// ---------------------------------------------------------------- female body
+// No open, complete female muscle model exists; this reshapes the same anatomy: narrower shoulders
+// and waist, wider hips, slimmer overall. Heights are fractions of the figure's height.
+const PROFILE = [
+  // [height, width, depth]
+  [0.0, 0.96, 0.96], [0.28, 0.97, 0.97], [0.43, 1.03, 1.02], [0.535, 1.06, 1.05],
+  [0.64, 0.9, 0.92], [0.74, 0.91, 0.94], [0.83, 0.9, 0.95], [0.885, 0.9, 0.9], [0.94, 0.96, 0.96], [1.0, 0.96, 0.96],
+];
+function profileAt(t) {
+  for (let i = 1; i < PROFILE.length; i++) {
+    if (t <= PROFILE[i][0]) {
+      const a = PROFILE[i - 1], b = PROFILE[i];
+      let u = (t - a[0]) / (b[0] - a[0]);
+      u = u * u * (3 - 2 * u);
+      return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+    }
+  }
+  return [0.96, 0.96];
+}
+let armStart = 0.2; // metres from the midline where the hanging arm begins beside the ribs (measured from the model)
+let handStart = 0.24; // the same beside the hips, where the hand hangs
+let armTop = 0.82; // fraction of height: above this the "arm" rule no longer applies (shoulders, head)
+function buildFemale() {
+  // done in world space, with the figure at its male size and place
+  root.scale.setScalar(baseScale);
+  root.position.copy(basePos);
+  root.updateMatrixWorld(true);
+  const back = new THREE.Matrix4(), v = new THREE.Vector3();
+  for (const r of records) {
+    const world = r.mesh.matrixWorld;
+    back.copy(world).invert();
+    const src = r.male.attributes.position;
+    const out = new Float32Array(src.count * 3);
+    for (let i = 0; i < src.count; i++) {
+      v.fromBufferAttribute(src, i).applyMatrix4(world);
+      const t = THREE.MathUtils.clamp(v.y / HEIGHT, 0, 1);
+      const [sx, sz] = profileAt(t);
+      const ax = Math.abs(v.x);
+      // Beyond the trunk the arms hang: move them in with the shoulders instead of bending them.
+      const start = THREE.MathUtils.lerp(handStart, armStart, THREE.MathUtils.smoothstep(t, 0.54, 0.64));
+      const armW = THREE.MathUtils.smoothstep(ax, start * 0.9, start * 1.1)
+        * THREE.MathUtils.smoothstep(t, 0.3, 0.37) * (1 - THREE.MathUtils.smoothstep(t, armTop - 0.05, armTop + 0.02));
+      v.x = Math.sign(v.x) * THREE.MathUtils.lerp(ax * sx, ax - armStart * 0.1, armW);
+      v.z *= THREE.MathUtils.lerp(sz, 0.95, armW);
+      v.applyMatrix4(back);
+      out[i * 3] = v.x; out[i * 3 + 1] = v.y; out[i * 3 + 2] = v.z;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setIndex(r.male.index);
+    for (const name in r.male.attributes) if (name !== 'position') g.setAttribute(name, r.male.attributes[name]);
+    g.setAttribute('position', new THREE.BufferAttribute(out, 3));
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+    r.female = g;
+  }
+}
+
+let baseScale = 1, basePos = new THREE.Vector3();
+function applySex() {
+  const female = sex === 'female';
+  if (female && !records[0].female) buildFemale();
+  for (const r of records) r.mesh.geometry = female ? r.female : r.male;
+  const k = female ? FEMALE_SCALE : 1;
+  root.scale.setScalar(baseScale * k);
+  root.position.set(basePos.x * k, basePos.y * k, basePos.z * k);
+  root.updateMatrixWorld(true);
+  measureLandmarks();
+  $('sex-label').textContent = female ? 'Female' : 'Male';
+}
+
+// ---------------------------------------------------------------- what is drawn
+function refresh() {
+  pickables = [];
+  for (const g of glows) g.removeFromParent();
+  glows.length = 0;
+  for (const r of records) {
+    const s = r.structure;
+    const on = selected === s && (!selectedPart || selectedPart === r.part);
+    let visible = show[s.system] && !r.peeled;
+    if (isolated && selected && s.system === 'muscular' && s !== selected) visible = false;
+    if (on) visible = true;
+    r.mesh.material = !visible ? HIDDEN : on ? KINDS[r.kind].on : KINDS[r.kind].base;
+    if (visible) pickables.push(r.mesh);
+    if (on) {
+      const g = new THREE.Mesh(r.mesh.geometry, GLOW);
+      g.frustumCulled = false;
+      g.renderOrder = 5;
+      r.mesh.add(g);
+      glows.push(g);
+    }
+  }
+  const peeled = records.some((r) => r.peeled);
+  $('btn-showall').classList.toggle('hidden', !peeled);
+  $('btn-muscles').classList.toggle('active', show.muscular);
+  $('btn-bones').classList.toggle('active', show.skeletal);
+}
+
+// ---------------------------------------------------------------- camera moves
+const tween = { active: false, t: 0, dur: 0.9, p0: new THREE.Vector3(), p1: new THREE.Vector3(), t0: new THREE.Vector3(), t1: new THREE.Vector3() };
+function flyTo(target, position, dur = 0.9) {
+  tween.p0.copy(camera.position); tween.t0.copy(controls.target);
+  tween.p1.copy(position); tween.t1.copy(target);
+  tween.t = 0; tween.dur = dur; tween.active = true;
+}
+/** The distance at which a sphere fits into the part of the screen the panel leaves free. */
+function fitDistance(radius) {
+  const t = Math.tan(THREE.MathUtils.degToRad(FOV) / 2), H = window.innerHeight;
+  const v = Math.atan(t * Math.max(0.3, (H - sheetInset()) / H));
+  const h = Math.atan(t * Math.max(0.3, (window.innerWidth - panelInset()) / H));
+  return radius / Math.sin(Math.min(v, h));
+}
+/** Width the panel takes at the right (desktop), height it takes at the bottom (phone). */
+function panelInset() {
+  return !$('panel').classList.contains('hidden') && window.innerWidth > 760 ? 364 : 0;
+}
+function sheetInset() {
+  return !$('panel').classList.contains('hidden') && window.innerWidth <= 760 ? $('panel').offsetHeight + 8 : 0;
+}
+function resetView(dur = 1.0) {
+  const h = figureHeight();
+  const target = new THREE.Vector3(0, h * 0.52, 0);
+  let d = fitDistance(h * 0.56) * 1.02;
+  if (view === 'body' && body) {
+    // the sculpt is framed by its own height and arm span, so it fills a tall phone screen as well
+    const bb = body.mesh.geometry.boundingBox, t = Math.tan(THREE.MathUtils.degToRad(FOV) / 2), H = window.innerHeight;
+    const half = Math.max(-bb.min.x, bb.max.x) * 1.06;
+    d = Math.max((h * 0.55) / (t * Math.max(0.3, (H - sheetInset()) / H)), half / (t * Math.max(0.3, (window.innerWidth - panelInset()) / H))) + 0.2;
+  }
+  flyTo(target, new THREE.Vector3(0, h * 0.56, d), dur);
+}
+function focusOn(s, part, normal) {
+  focusBox(structureBox(s, part), normal);
+}
+function focusBox(box, normal, from = null) {
+  if (!box) return;
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  if (from) dir.copy(from).setY(0.14);
+  else if (normal) dir.multiplyScalar(0.55).addScaledVector(normal, 0.45);
+  else {
+    // no click to go by (chosen from a list): look at it from outside the body
+    const out = new THREE.Vector3(sphere.center.x, 0, sphere.center.z);
+    if (out.length() > 0.03) dir.multiplyScalar(0.3).addScaledVector(out.normalize(), 0.7);
+  }
+  dir.y = THREE.MathUtils.clamp(dir.y, -0.25, 0.45);
+  dir.normalize();
+  const dist = THREE.MathUtils.clamp(fitDistance(sphere.radius) * 1.3, 0.36, 3.4);
+  flyTo(sphere.center, sphere.center.clone().addScaledVector(dir, dist));
+}
+
+// ---------------------------------------------------------------- detail panel
+// "Clavicular head of pectoralis major muscle" -> "Clavicular head"
+const shortPart = (p) => { const m = p.match(/^(.+?\b(?:parts?|head|belly|layer|portion)) of /i); return m ? m[1] : p; };
+const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function describe(s, part) {
+  const tries = [part, part && `(${part})`, s.title, `${s.title} muscle`, `${s.title} muscles`, ...s.parts];
+  let text = '';
+  for (const k of tries) if (k && definitions[k]) { text = definitions[k]; break; }
+  if (!text) return '<p class="muted">No description available for this structure yet.</p>';
+  let link = '';
+  text = text.replace(/\s*(https?:\/\/\S+)\s*$/, (_, u) => { link = u; return ''; });
+  const html = text
+    .split(/\s*={2,4}\s*([^=]+?)\s*={2,4}\s*/)
+    .map((chunk, i) => (i % 2 ? `<h3>${esc(chunk)}</h3>` : chunk.trim() && `<p>${esc(chunk.trim()).replace(/\s+-(?=\S)/g, '<br>• ')}</p>`))
+    .join('');
+  return html + (link ? `<p class="muted">Source: <a href="${esc(link)}" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA)</p>` : '');
+}
+/** The gym group of what is chosen, in either view. */
+function currentGroup() {
+  if (view === 'body') return selGroup;
+  if (!selected || selected.system !== 'muscular') return null;
+  return groupOf(selected.title, selectedPart || [...selected.parts][0]);
+}
+function renderPanel() {
+  const s = selected, has = view === 'body' ? !!selGroup : !!s;
+  document.body.classList.toggle('has-panel', has);
+  $('panel').classList.toggle('hidden', !has);
+  $('pin').classList.toggle('hidden', !has);
+  if (!has) return;
+  const g = GROUP_BY_ID[currentGroup()];
+  if (view === 'body') {
+    $('p-kind').textContent = 'Muscle group';
+    $('p-title').textContent = g.label;
+    $('p-sub').textContent = g.muscles;
+    $('p-about').textContent = g.about;
+    $('p-desc').innerHTML = '';
+    $('pin').lastElementChild.textContent = g.label;
+  } else {
+    $('p-kind').textContent = [KINDS[s.kind].label, s.side && `${s.side} side`, g && g.label].filter(Boolean).join(' · ');
+    $('p-title').textContent = s.title;
+    const parts = [...s.parts];
+    $('p-sub').textContent = selectedPart && selectedPart !== s.title ? selectedPart : parts.length > 1 ? `${parts.length} parts` : '';
+    $('p-parts').innerHTML = parts.length > 1
+      ? [`<button class="chip ${selectedPart ? '' : 'on'}" data-part="">Whole</button>`, ...parts.map((p) => `<button class="chip ${selectedPart === p ? 'on' : ''}" data-part="${esc(p)}">${esc(shortPart(p))}</button>`)].join('')
+      : '';
+    $('p-about').textContent = '';
+    $('p-desc').innerHTML = describe(s, selectedPart);
+    $('btn-isolate').classList.toggle('on', isolated);
+    $('btn-isolate').disabled = s.system !== 'muscular';
+    $('btn-twin').disabled = !twinOf(s);
+    $('pin').lastElementChild.textContent = s.title;
+  }
+  $('p-workouts').classList.toggle('hidden', !g);
+  if (g) renderWorkouts(g);
+  $('p-main').classList.toggle('hidden', !!exercise);
+  $('p-exercise').classList.toggle('hidden', !exercise);
+  if (!exercise) $('panel').scrollTop = 0;
+}
+
+// ---------------------------------------------------------------- workouts
+let shownList = [];
+let selPart = null; // one part of the chosen group ("upper"), or all of it
+function renderWorkouts(g) {
+  $('w-head').textContent = `${g.label} workouts`;
+  for (const b of $('w-place').children) b.classList.toggle('on', b.dataset.place === place);
+  if (!exercises) {
+    $('w-list').innerHTML = '<p class="muted">Loading exercises…</p>';
+    loadExercises().then(
+      (list) => { exercises = list; if (currentGroup()) renderPanel(); },
+      (err) => { console.error(err); $('w-list').innerHTML = '<p class="muted">Could not load the exercise list.</p>'; },
+    );
+    return;
+  }
+  if (selPart && !g.parts?.some((p) => p.id === selPart)) selPart = null;
+  $('w-parts').classList.toggle('hidden', !g.parts);
+  if (g.parts) {
+    const count = (id) => listFor(exercises, g.id, place, id).length;
+    $('w-parts').innerHTML = [{ id: '', label: 'All' }, ...g.parts.slice().sort((a, b) => b.range[0] - a.range[0])]
+      .map((p) => `<button data-part="${p.id}" class="${(selPart || '') === p.id ? 'on' : ''}">${esc(p.label)}<small>${count(p.id || null)}</small></button>`).join('');
+  }
+  for (const b of $('w-place').children) {
+    const n = listFor(exercises, g.id, b.dataset.place, selPart).length;
+    b.innerHTML = `${b.dataset.place === 'home' ? 'Home' : 'Gym'}<small>${n}</small>`;
+  }
+  shownList = listFor(exercises, g.id, place, selPart);
+  const rows = shownList.slice(0, listLimit).map(({ ex, note }, i) =>
+    `<button class="ex" data-i="${i}"><b>${esc(ex.n)}</b><span>${esc(equipmentLabel(ex))}${ex.l ? ` · ${esc(ex.l)}` : ''}${note ? ` · <em>${esc(note)}</em>` : ''}</span>${ex.d ? '<i>3D demo</i>' : ''}</button>`);
+  if (shownList.length > listLimit) rows.push(`<button class="more" data-more="1">Show all ${shownList.length}</button>`);
+  $('w-list').innerHTML = rows.join('') || `<p class="muted">No ${place === 'home' ? 'home' : 'gym'} exercises listed for this muscle group. Try the other tab.</p>`;
+}
+function relight() {
+  const w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
+  if (hoverGroup && !exercise && !w[hoverGroup]) w[hoverGroup] = 0.05;
+  lightGroups(w);
+  // a part of the chosen group: the one picked, or the one the open exercise is aimed at
+  const g = GROUP_BY_ID[selGroup];
+  const aimed = exercise && g && w[g.id] === 1 ? partOf(g, exercise) : null;
+  const pid = exercise ? aimed : selPart;
+  lightPart(g?.id, g?.parts?.find((p) => p.id === pid)?.range);
+}
+function openExercise(ex) {
+  exercise = ex;
+  const g = GROUP_BY_ID[currentGroup()];
+  $('x-back-label').textContent = g ? `${g.label} · ${place === 'home' ? 'Home' : 'Gym'}` : 'Back';
+  $('x-title').textContent = ex.n;
+  $('x-meta').textContent = [equipmentLabel(ex), ex.l && ex.l[0].toUpperCase() + ex.l.slice(1)].filter(Boolean).join(' · ');
+  const main = groupsOf(ex.p), also = groupsOf(ex.s).filter((x) => !main.includes(x));
+  const partLabel = (x) => { const p = x.parts?.find((p) => p.id === partOf(x, ex)); return p ? `${x.label} · ${p.label.toLowerCase()}` : x.label; };
+  $('x-muscles').innerHTML = [...main.map((x) => `<span class="tag main">${esc(partLabel(x))}</span>`), ...also.map((x) => `<span class="tag">${esc(x.label)}</span>`)].join('');
+  $('x-steps').innerHTML = ex.i.map((t) => `<li>${esc(t)}</li>`).join('') || '<li class="muted">No written steps for this exercise.</li>';
+  const demo = !!ex.d;
+  $('x-stage').classList.toggle('hidden', !demo);
+  $('x-legend').classList.toggle('hidden', !demo);
+  $('x-nodemo').classList.toggle('hidden', demo);
+  $('x-nodemo').textContent = view === 'body'
+    ? 'No 3D demo for this exercise yet. The muscles it works are lit on the body.'
+    : 'No 3D demo for this exercise yet.';
+  if (demo) {
+    const rgb = (c) => `rgb(${c.join(',')})`;
+    $('x-legend').innerHTML = `<span style="--c:${rgb(ROLE_COLORS.drives)}">Does the work</span><span style="--c:${rgb(ROLE_COLORS.assists)}">Helps</span><span style="--c:${rgb(ROLE_COLORS.holds)}">Holds steady</span>`;
+    $('x-wait').classList.remove('hidden');
+    $('x-wait').textContent = 'Loading the demo…';
+    setDemoSpeed(1);
+    showDemo($('demo'), sex, ex.d).then(
+      (ok) => { if (ok) { $('x-wait').classList.add('hidden'); syncDemoButtons(); } },
+      (err) => { console.error(err); $('x-wait').textContent = 'Could not load the demo.'; },
+    );
+  } else stopDemo();
+  renderPanel();
+  $('panel').scrollTop = 0;
+  relight();
+  onResize();
+}
+function closeExercise() {
+  if (!exercise) return;
+  exercise = null;
+  stopDemo();
+  renderPanel();
+  relight();
+  onResize();
+}
+function syncDemoButtons() {
+  const d = demoState();
+  $('x-play').textContent = d.playing ? 'Pause' : 'Play';
+  $('x-speed').classList.toggle('on', d.speed < 1);
+}
+function twinOf(s) {
+  if (!s.side) return null;
+  return structures.get(`${s.system}|${s.title}|${s.side === 'Left' ? 'Right' : 'Left'}`) || null;
+}
+function select(s, part = null, normal = null, fly = true) {
+  if (view === 'body') return selectGroup(null);
+  if (selected !== s) { isolated = false; exercise = null; stopDemo(); listLimit = 30; }
+  selected = s;
+  selectedPart = s && part && s.parts.size > 1 ? part : null;
+  renderPanel();
+  refresh();
+  onResize();
+  if (s && fly) focusOn(s, selectedPart, normal);
+}
+
+function selectGroup(id, side = 0, normal = null, fly = true) {
+  if (id !== selGroup) { exercise = null; stopDemo(); listLimit = 30; selPart = null; }
+  selGroup = id;
+  selSide = (id && side) || 0;
+  renderPanel();
+  relight();
+  onResize();
+  if (id && fly && body) {
+    // tapped: stay on the side the user is looking from; chosen otherwise: show it from its own side
+    const from = side
+      ? camera.position.clone().sub(controls.target).setY(0).normalize()
+      : new THREE.Vector3(0, 0, BACK_GROUPS.has(id) ? -1 : 1);
+    focusBox(body.boxOf(id, selSide), normal, from);
+  }
+}
+const BACK_GROUPS = new Set(['lats', 'traps', 'midback', 'lowerback', 'glutes', 'hamstrings', 'triceps', 'calves']);
+const clearSelection = (fly = false) => (view === 'body' ? selectGroup(null, null, null, fly) : select(null, null, null, fly));
+
+// ---------------------------------------------------------------- picking
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+function aim(ev) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+}
+/** Body view: { id, side } of the muscle group under the pointer. */
+function pickGroup(ev) {
+  if (!body) return null;
+  const r = canvas.getBoundingClientRect();
+  return body.pick(renderer, camera, ev.clientX - r.left, ev.clientY - r.top, r.width, r.height);
+}
+function pick(ev) {
+  aim(ev);
+  const hits = raycaster.intersectObjects(pickables, false);
+  const first = hits[0];
+  if (!first) return null;
+  // The tendon sheet of the obliques lies over the rectus abdominis; a click on the "six-pack" means the rectus.
+  if (/abdominal oblique/i.test(first.object.userData.rec.structure.title)) {
+    for (const h of hits) {
+      if (h.distance - first.distance > 0.02) break;
+      if (/^Rectus abdominis/i.test(h.object.userData.rec.structure.title)) return h;
+    }
+  }
+  return first;
+}
+let down = null, hoverQueued = null, dragging = false, lastPointer = -1e9;
+canvas.addEventListener('pointerdown', (e) => {
+  down = { x: e.clientX, y: e.clientY, t: performance.now() };
+  dragging = true;
+  lastPointer = performance.now();
+  tween.active = false;
+  $('hover-label').classList.add('hidden');
+  $('hint').classList.add('fade');
+});
+window.addEventListener('pointerup', (e) => {
+  dragging = false;
+  if (!down || e.target !== canvas) return (down = null);
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+  const quick = performance.now() - down.t < 450;
+  down = null;
+  if (moved > 6 || !quick || !ready) return;
+  if (view === 'body') {
+    const g = pickGroup(e);
+    if (g) selectGroup(g.id, g.side);
+    return;
+  }
+  const hit = pick(e);
+  if (!hit) return;
+  const rec = hit.object.userData.rec;
+  const n = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : null;
+  // First click picks the whole muscle; clicking it again picks the part under the pointer.
+  const part = selected === rec.structure && !selectedPart ? rec.part : null;
+  select(rec.structure, part, n);
+});
+canvas.addEventListener('pointermove', (e) => {
+  lastPointer = performance.now();
+  if (dragging || e.pointerType !== 'mouse' || !ready) return;
+  hoverQueued = e;
+  $('hover-label').style.left = `${e.clientX}px`;
+  $('hover-label').style.top = `${e.clientY}px`;
+});
+canvas.addEventListener('pointerleave', () => {
+  hoverQueued = null;
+  $('hover-label').classList.add('hidden');
+  if (hoverGroup) { hoverGroup = null; relight(); }
+});
+function runHover() {
+  if (!hoverQueued || performance.now() - lastPointer < 70) return;
+  const e = hoverQueued;
+  hoverQueued = null;
+  const label = $('hover-label');
+  if (view === 'body') {
+    const g = pickGroup(e);
+    canvas.style.cursor = g ? 'pointer' : 'grab';
+    if ((g?.id || null) !== hoverGroup) { hoverGroup = g?.id || null; relight(); }
+    if (!g) return label.classList.add('hidden');
+    label.textContent = GROUP_BY_ID[g.id].label;
+    label.style.left = `${e.clientX}px`;
+    label.style.top = `${e.clientY}px`;
+    return label.classList.remove('hidden');
+  }
+  const hit = pick(e);
+  canvas.style.cursor = hit ? 'pointer' : 'grab';
+  if (!hit) return label.classList.add('hidden');
+  const s = hit.object.userData.rec.structure;
+  label.textContent = s.side ? `${s.title} (${s.side.toLowerCase()})` : s.title;
+  label.style.left = `${e.clientX}px`;
+  label.style.top = `${e.clientY}px`;
+  label.classList.remove('hidden');
+}
+
+// ---------------------------------------------------------------- UI wiring
+$('panel-close').onclick = () => clearSelection();
+$('w-parts').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  selPart = b.dataset.part || null;
+  listLimit = 30;
+  renderPanel();
+  relight();
+};
+$('w-place').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  place = b.dataset.place;
+  localStorage.setItem('h3d-place', place);
+  listLimit = 30;
+  renderPanel();
+};
+$('w-list').onclick = (e) => {
+  if (e.target.closest('.more')) { listLimit = 1e9; return renderPanel(); }
+  const b = e.target.closest('.ex');
+  if (b) openExercise(shownList[+b.dataset.i].ex);
+};
+$('x-back').onclick = closeExercise;
+$('x-play').onclick = () => { setDemoPlaying(!demoState().playing); syncDemoButtons(); };
+$('x-speed').onclick = () => { setDemoSpeed(demoState().speed < 1 ? 1 : 0.4); syncDemoButtons(); };
+$('view-seg').onclick = (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.view); };
+$('p-parts').onclick = (e) => {
+  const b = e.target.closest('.chip');
+  if (b && selected) select(selected, b.dataset.part || null);
+};
+$('btn-isolate').onclick = () => { isolated = !isolated; renderPanel(); refresh(); };
+$('btn-hide').onclick = () => {
+  if (!selected) return;
+  for (const r of selected.records) if (!selectedPart || r.part === selectedPart) r.peeled = true;
+  select(null);
+};
+$('btn-twin').onclick = () => { const t = selected && twinOf(selected); if (t) select(t); };
+$('btn-showall').onclick = () => { for (const r of records) r.peeled = false; refresh(); };
+$('btn-reset').onclick = () => { clearSelection(); resetView(); };
+$('btn-muscles').onclick = () => { show.muscular = !show.muscular; if (!show.muscular && !show.skeletal) show.skeletal = true; refresh(); };
+$('btn-bones').onclick = () => { show.skeletal = !show.skeletal; if (!show.muscular && !show.skeletal) show.muscular = true; refresh(); };
+// Body view: the colour of the surface. The highlight is a shade redder on skin, where orange would get lost.
+const TONES = [
+  { id: 'grey', label: 'Grey', color: 0x8a8d92, roughness: 0.42, hi: 0xff5a1f },
+  { id: 'bronze', label: 'Bronze', color: 0x98826f, roughness: 0.4, hi: 0xff4a1a },
+  { id: 'skin', label: 'Skin', color: 0xb98466, roughness: 0.5, hi: 0xf02416 },
+];
+let toneAt = Math.max(0, TONES.findIndex((t) => t.id === localStorage.getItem('h3d-tone')));
+function applyTone() {
+  const t = TONES[toneAt];
+  setBodyTone(t.color, t.roughness);
+  bodyUniforms.uHi.value.set(t.hi);
+  $('btn-tone').textContent = `Tone: ${t.label}`;
+}
+$('btn-tone').onclick = () => { toneAt = (toneAt + 1) % TONES.length; localStorage.setItem('h3d-tone', TONES[toneAt].id); applyTone(); };
+applyTone();
+$('btn-look').onclick = () => { look = look === 'clay' ? 'color' : 'clay'; localStorage.setItem('h3d-look', look); applyLook(); };
+$('btn-credits').onclick = () => $('credits').classList.remove('hidden');
+$('credits-close').onclick = () => $('credits').classList.add('hidden');
+$('btn-sex').onclick = () => { clearSelection(); $('intro').classList.remove('hidden'); };
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') (exercise ? closeExercise() : clearSelection()); });
+for (const b of document.querySelectorAll('.choice')) b.onclick = () => start(b.dataset.sex);
+
+// ---------------------------------------------------------------- loading
+async function loadAll() {
+  const draco = new DRACOLoader().setDecoderPath('/draco/');
+  const loader = new GLTFLoader().setDRACOLoader(draco);
+  const progress = { muscular: 0, skeletal: 0 };
+  const report = () => { $('load-pct').textContent = `${Math.round((progress.muscular * 0.7 + progress.skeletal * 0.3) * 100)}%`; };
+  const get = (name, approxBytes) =>
+    loader.loadAsync(`/models/${name}.glb`, (e) => { progress[name] = Math.min(1, e.loaded / (e.total || approxBytes)); report(); });
+  const [muscular, skeletal, defs] = await Promise.all([
+    get('muscular', 4503232),
+    get('skeletal', 1863828),
+    fetch('/data/definitions.json').then((r) => r.json()).catch(() => ({})),
+  ]);
+  definitions = defs;
+  addSystem(skeletal.scene, 'skeletal');
+  addSystem(muscular.scene, 'muscular');
+  normalise();
+  baseScale = root.scale.x;
+  basePos.copy(root.position);
+  // where the hanging arms begin, for the female reshaping
+  const trunk = structureBox(findStructure(/^External abdominal oblique/i));
+  const arm = structureBox(findStructure(/^Biceps brachii/i));
+  if (trunk && arm) armStart = (Math.max(Math.abs(trunk.min.x), Math.abs(trunk.max.x)) + Math.min(Math.abs(arm.min.x), Math.abs(arm.max.x))) / 2;
+  const hip = structureBox(findStructure(/^(Tensor fasciae latae|Gluteus medius)/i));
+  const hand = structureBox(findStructure(/metacarpal/i));
+  if (hip && hand) handStart = (Math.max(Math.abs(hip.min.x), Math.abs(hip.max.x)) + Math.min(Math.abs(hand.min.x), Math.abs(hand.max.x))) / 2;
+  const delt = structureBox(findStructure(/^Deltoid/i));
+  if (delt) armTop = (delt.min.y + (delt.max.y - delt.min.y) * 0.35) / HEIGHT;
+  draco.dispose();
+  loaded = true;
+}
+
+let loading = null;
+const bodyLoader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath('/draco/'));
+/** Brings up the current view for the current sex; loads what it needs the first time. */
+async function showView() {
+  ready = false;
+  const wait = (text) => { $('loading').classList.remove('hidden'); $('load-text').textContent = text; };
+  try {
+    if (view === 'body') {
+      if (!bodies[sex]) { wait(`Loading the ${sex} body…`); $('load-pct').textContent = ''; }
+      body = await (bodies[sex] ||= loadBody(sex, bodyLoader));
+      if (!body.mesh.parent) scene.add(body.mesh);
+    } else {
+      if (!loaded) wait(`Loading ${sex} anatomy…`);
+      await (loading ||= loadAll());
+      if (sex === 'female' && !records[0].female) {
+        wait('Shaping the female body…');
+        $('load-pct').textContent = '';
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      applySex();
+      refresh();
+    }
+  } catch (err) {
+    console.error(err);
+    if (view === 'body') bodies[sex] = null; else loading = null;
+    wait('Could not load the 3D model. Reload the page to try again.');
+    return false;
+  }
+  root.visible = view === 'muscles';
+  for (const k in bodies) bodies[k]?.then((b) => { b.mesh.visible = view === 'body' && k === sex; }, () => {});
+  document.body.dataset.view = view;
+  for (const b of $('view-seg').children) b.classList.toggle('on', b.dataset.view === view);
+  $('sex-label').textContent = sex === 'female' ? 'Female' : 'Male';
+  $('hint').textContent = view === 'body' ? 'Drag to rotate · Scroll to zoom · Click a muscle to see its workouts' : 'Drag to rotate · Scroll to zoom · Click a muscle';
+  applyLook();
+  relight();
+  $('loading').classList.add('hidden');
+  for (const id of ['topbar', 'toolbar']) $(id).classList.remove('hidden');
+  ready = true;
+  return true;
+}
+async function setView(v) {
+  if (v === view || !ready) return;
+  // what was chosen carries over where it can: a muscle of the atlas to its group on the body
+  const g = currentGroup();
+  clearSelection();
+  view = v;
+  if (!(await showView())) return;
+  if (v === 'body' && g) selectGroup(g);
+  else resetView(0.8);
+}
+async function start(which) {
+  clearSelection();
+  sex = which;
+  $('intro').classList.add('hidden');
+  if (!(await showView())) return;
+  // arrive with a slow turn so the body reads as 3D at once
+  const h = figureHeight();
+  const d = fitDistance(h * 0.56) * 1.02;
+  controls.target.set(0, h * 0.52, 0);
+  camera.position.set(Math.sin(0.9) * d * 1.25, h * 0.7, Math.cos(0.9) * d * 1.25);
+  resetView(1.6);
+}
+
+// ---------------------------------------------------------------- frame loop
+function onResize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  const inset = panelInset(), sheet = sheetInset();
+  // keep the figure centred in the space the panel leaves free
+  if (inset || sheet) camera.setViewOffset(w, h, inset / 2, sheet / 2, w, h);
+  else camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', onResize);
+onResize();
+applyLook();
+
+const timer = new THREE.Timer();
+timer.connect(document);
+const pinPos = new THREE.Vector3();
+function frame() {
+  timer.update();
+  const dt = Math.min(timer.getDelta(), 0.05);
+  idle.uTime.value += dt;
+  const calm = dragging || performance.now() - lastPointer < 2500;
+  const want = calm ? 0 : selected || selGroup ? 0.35 : 1;
+  idle.uIdle.value += (want - idle.uIdle.value) * Math.min(1, dt * (want < idle.uIdle.value ? 7 : 1.2));
+  bodyUniforms.uTime.value = idle.uTime.value;
+  bodyUniforms.uIdle.value = idle.uIdle.value;
+  if (tween.active) {
+    tween.t = Math.min(1, tween.t + dt / tween.dur);
+    const k = 1 - Math.pow(1 - tween.t, 3);
+    camera.position.lerpVectors(tween.p0, tween.p1, k);
+    controls.target.lerpVectors(tween.t0, tween.t1, k);
+    if (tween.t >= 1) tween.active = false;
+  }
+  controls.update();
+  runHover();
+  renderer.render(scene, camera);
+  updateDemo(dt);
+  if (selected || (selGroup && body)) {
+    const box = selected ? structureBox(selected, selectedPart) : body.boxOf(selGroup, selSide);
+    if (box) {
+      box.getCenter(pinPos).project(camera);
+      const x = (pinPos.x * 0.5 + 0.5) * window.innerWidth, y = (-pinPos.y * 0.5 + 0.5) * window.innerHeight;
+      $('pin').style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+      $('pin').style.opacity = pinPos.z < 1 ? 1 : 0;
+    }
+  }
+}
+renderer.setAnimationLoop(frame);
+
+// handy while developing and for automated checks
+window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween,
+  scene, camera, renderer, controls, structures, records, select, selectGroup, setView, openExercise, idle, demoState,
+  get sex() { return sex; }, get selected() { return selected; }, get view() { return view; }, get group() { return selGroup; },
+  get exercises() { return exercises; }, get exercise() { return exercise; }, get ready() { return ready; }, get body() { return body; },
+};
