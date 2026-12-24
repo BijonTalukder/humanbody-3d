@@ -1,0 +1,5 @@
+EASED 1817
+STITCH edge 166 max move mm 2.72
+CLOTH verts 4767
+DONE
+GLB bytes 1212200 ext ['KHR_draco_mesh_compression', 'KHR_materials_clearcoat', 'EXT_texture_webp']
