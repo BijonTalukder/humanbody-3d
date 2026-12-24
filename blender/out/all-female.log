@@ -1,0 +1,8 @@
+FOLD seed 734 bbox [-0.2   -0.14   1.221] [0.2   0.069 1.31 ]
+KNOTS 2342
+FLATTENED 63513 of 79916
+EASED 1593
+STITCH edge 144 max move mm 0.44
+CLOTH verts 17522
+DONE
+GLB bytes 1545200 ext ['KHR_draco_mesh_compression', 'KHR_materials_clearcoat', 'EXT_texture_webp']

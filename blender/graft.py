@@ -63,6 +63,32 @@ if P('DEC', 0.3 if FEM else 1) < 1:  # her sculpt is five times his: thinned for
     bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()
     nd = bpy.data.meshes.new_from_object(body.evaluated_get(dg), depsgraph=dg); body.modifiers.remove(dm); body.data = nd
     for p in body.data.polygons: p.use_smooth = True
+if FEM and P('PLUG', 1):
+    # the old bikini's knot and rings are tunnels through the skin (the mesh has handles there), which no smoothing removes:
+    # the skin around each is cut out, the hole closed with a flat patch, and the patch relaxed into the surface
+    bm = bmesh.new(); bm.from_mesh(body.data)
+    SIDEBOX = [tuple(float(x) for x in os.environ['SIDEBOX'].split(','))] if os.environ.get('SIDEBOX') else [(0.108, 0.143, 1.207, 1.25)]  # the two knots at the sides of the bust
+    BOX = [((-0.04, 0.04), (-0.2, -0.04), (1.215, 1.31))] + [((sx * 0.0 + min(sx * a_, sx * b_), max(sx * a_, sx * b_)), (-0.2, 0.0), (z0_, z1_)) for sx in (1, -1) for a_, b_, z0_, z1_ in SIDEBOX]
+    inbox = lambda c, B: all(B[k][0] <= c[k] <= B[k][1] for k in range(3))
+    kill = [v for v in bm.verts if any(inbox(v.co, B) for B in BOX)]
+    bmesh.ops.delete(bm, geom=kill, context='VERTS')
+    near = lambda c: any(all(B[k][0] - 0.02 <= c[k] <= B[k][1] + 0.02 for k in range(3)) for B in BOX)
+    edges = [e for e in bm.edges if e.is_boundary and near(e.verts[0].co)]
+    r = bmesh.ops.holes_fill(bm, edges=edges, sides=0); bmesh.ops.triangulate(bm, faces=r['faces'])
+    for _ in range(3):  # the caps are single big fans: cut finer so they can bend to the surface
+        cap = [e for e in bm.edges if near(e.verts[0].co) and near(e.verts[1].co) and e.calc_length() > 0.012]
+        if not cap: break
+        bmesh.ops.subdivide_edges(bm, edges=cap, cuts=1, use_grid_fill=False); bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    small = bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=12)  # pinholes the sculpt came with
+    bmesh.ops.triangulate(bm, faces=small['faces'])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:]); bm.verts.ensure_lookup_table()
+    patch = [v for v in bm.verts if any(inbox(v.co, B) for B in BOX)]
+    for _ in range(int(P('PIT', 400))):
+        nw = [(v, sum((e.other_vert(v).co for e in v.link_edges), Vector()) / max(1, len(v.link_edges))) for v in patch]
+        for v, c in nw: v.co = v.co.lerp(c, 0.6)
+    print('PLUG removed', len(kill), 'filled faces', len(r['faces']), 'patch verts', len(patch), 'euler', len(bm.verts) - len(bm.edges) + len(bm.faces), 'boundary', sum(1 for e in bm.edges if e.is_boundary))
+    bm.to_mesh(body.data); bm.free(); body.data.update()
+    for p in body.data.polygons: p.use_smooth = True
 print('BODY verts', len(body.data.vertices), 'bbox y', min(v.co.y for v in body.data.vertices), max(v.co.y for v in body.data.vertices))
 def headbox(vs, top, depth=0.13):
     h = [c for c in vs if c.z > top - depth]
@@ -200,25 +226,83 @@ S_, E_ = (Vector((0.165, 0.02, 1.385)), Vector((0.375, 0.03, 1.22))) if FEM else
 def capsule(q):
     ab = E_ - S_; t = max(0, min(1.6, (q - S_).dot(ab) / ab.length_squared)); return (q - S_ - ab * t).length
 ss = lambda a, b_, x: (lambda t: t * t * (3 - 2 * t))(max(0, min(1, (x - a) / (b_ - a))))
+S0_, S1_ = (P('S0', 0.79), P('S1', 1.05)) if FEM else (P('S0', 0.775), P('S1', 1.0))
+HX, KX, HZ, KZ = (0.12, 0.175, 0.947, 0.547) if FEM else (0.12, 0.122, 0.93, 0.485)
+cl1 = lambda v: max(-1, min(1, v))
+def wtop(x, y):   # a real waistband is not a level line: it dips in front and rides up over the hips and the back
+    return S1_ + P('WC', 0.022) * cl1(y / 0.1) + P('WS', 0.012) * min(1, x / 0.15)
+def hbot(x, z):   # and a leg's hem runs across the thigh, higher on the outside
+    axx = HX + (KX - HX) * max(0, min(1, (HZ - z) / (HZ - KZ))); return S0_ + P('HC', 0.03) * cl1((x - axx) / 0.08)
 def cloth(c):
     x, y, z = abs(c.x), c.y, c.z; q = Vector((x, y, z))
     if FEM:
-        sh = min(z - P('S0', 0.74), P('S1', 1.05) - z, 0.36 - x)
+        sh = min(z - hbot(x, z), wtop(x, y) - z, 0.36 - x)
         arm = capsule(q) - P('ARM', 0.082)
         band = min(z - P('T0', 1.15), P('T1', 1.36) - P('TS', 0.9) * max(0, x - P('SX1', 0.12)) - z, arm)
         rz = P('NF', 0.125) + (P('NB', 0.10) - P('NF', 0.125)) * ss(-0.03, 0.05, y); rx = P('NX', 0.066)
         hole = (math.sqrt((x / rx) ** 2 + ((z - P('NZ', 1.5)) / rz) ** 2) - 1) * rx
         strap = min(P('SX1', 0.12) - x, hole, z - 1.3, arm + 0.03)
-        return max(sh, band, strap)
-    return min(z - P('S0', 0.67), P('S1', 1.0) - z, 0.33 - x)
+        d_ = max(P('RK', 0.03) - abs(band - strap), 0) / P('RK', 0.03)   # the strap runs into the body of the top in a curve, not a corner
+        return max(sh, max(band, strap) + d_ * d_ * P('RK', 0.03) / 4)
+    return min(z - hbot(x, z), wtop(x, y) - z, 0.33 - x)
+# the wear gets what makes cloth read as cloth: a waistband, a thin side stripe, some thickness at its edges, calmer skin underneath
+def trims(c):
+    x, y, z = abs(c.x), c.y, c.z
+    band = min(wtop(x, y) - z, z - (wtop(x, y) - P('WB', 0.038)))
+    if FEM: band = max(band, min(z - P('T0', 1.15), P('T0', 1.15) + 0.03 - z))
+    axx = HX + (KX - HX) * max(0, min(1, (HZ - z) / (HZ - KZ)))
+    stripe = min(P('STW', 0.011) - abs(y - P('STY', 0.0)), x - axx, wtop(x, y) - P('WB', 0.038) - z, z - hbot(x, z))
+    return band, stripe
+# a wear edge can only be as smooth as the triangles it crosses: the mesh is made finer along every edge of the wear
+for _ in range(int(P('REF', 3))):
+    bm = bmesh.new(); bm.from_mesh(body.data); bm.verts.ensure_lookup_table()
+    fv = [cloth(v.co) for v in bm.verts]; RL = P('RL', 0.004)
+    def close(v):
+        if abs(fv[v.index]) < P('RB', 0.009): return True
+        bd, st = trims(v.co); return fv[v.index] > 0 and (abs(bd) < 0.006 or abs(st) < 0.006)
+    ed = [e for e in bm.edges if e.calc_length() > RL and (close(e.verts[0]) or close(e.verts[1]))]
+    if not ed: bm.free(); break
+    r_ = bmesh.ops.subdivide_edges(bm, edges=ed, cuts=1, use_grid_fill=False); bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    nf = list({f for g in r_['geom_inner'] + r_['geom_split'] if isinstance(g, bmesh.types.BMVert) for f in g.link_faces})
+    bmesh.ops.beautify_fill(bm, faces=nf, edges=list({e for f in nf for e in f.edges if not e.is_boundary}))   # no slivers: they shade as specks
+    bm.to_mesh(body.data); bm.free(); body.data.update(); print('REFINE edges', len(ed), 'verts', len(body.data.vertices))
+bm = bmesh.new(); bm.from_mesh(body.data)   # slivers (incircle far smaller than circumcircle) shade as specks: they are dissolved
+bmesh.ops.dissolve_degenerate(bm, edges=bm.edges[:], dist=P('SLV', 0.0008)); bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+bm.normal_update(); bm.to_mesh(body.data); bm.free(); body.data.update(); print('SLIVERS dissolved, verts', len(body.data.vertices))
 ca = body.data.color_attributes.new('cloth', 'FLOAT_COLOR', 'POINT')
 for v in body.data.vertices:
     f = max(0, min(1, 0.5 + cloth(v.co) / 0.08)); ca.data[v.index].color = (f, f, f, 1)
 print('CLOTH verts', sum(1 for d in ca.data if d.color[0] > 0.5))
+fld = [cloth(v.co) for v in body.data.vertices]
+bm = bmesh.new(); bm.from_mesh(body.data); bm.verts.ensure_lookup_table()
+inn = [(v, ss(0, 0.02, fld[v.index])) for v in bm.verts if fld[v.index] > 0]
+for _ in range(int(P('IRON', 8))):
+    nw = [(v, sum((e.other_vert(v).co for e in v.link_edges), Vector()) / max(1, len(v.link_edges)), w) for v, w in inn]
+    for v, c, w in nw: v.co = v.co.lerp(c, 0.5 * w)
+bm.to_mesh(body.data); bm.free(); body.data.update()
+# ironing slides points along the surface, so the fields are taken again where the points now are: the edges stay clean lines
+ca = body.data.color_attributes['cloth']; cb = body.data.color_attributes.new('band', 'FLOAT_COLOR', 'POINT'); cs = body.data.color_attributes.new('stripe', 'FLOAT_COLOR', 'POINT')
+TH = P('THICK', 0.002); moved = []
+for v in body.data.vertices:
+    f = cloth(v.co); bd, st = trims(v.co)
+    for at, val in ((ca, f), (cb, bd), (cs, st)):
+        k = max(0, min(1, 0.5 + val / 0.08)); at.data[v.index].color = (k, k, k, 1)
+    if f > -0.012: moved.append((v.index, v.co + v.normal * TH * ss(-0.012, 0.012, f)))
+for i_, c in moved: body.data.vertices[i_].co = c
+body.data.update(); ca = body.data.color_attributes['cloth']
 bt = bmat.node_tree; N = bt.nodes
 an = N.new('ShaderNodeAttribute'); an.attribute_name = 'cloth'; gt = N.new('ShaderNodeMath'); gt.operation = 'GREATER_THAN'; gt.inputs[1].default_value = 0.5; bt.links.new(an.outputs['Fac'], gt.inputs[0])
 mx = N.new('ShaderNodeMix'); mx.data_type = 'RGBA'; mx.inputs[6].default_value = (*tone, 1); mx.inputs[7].default_value = (0.012, 0.013, 0.016, 1)
 bt.links.new(gt.outputs[0], mx.inputs[0]); bt.links.new(mx.outputs[2], bb.inputs['Base Color'])
+def layer(attr, colr, prev):   # a trim colour over the cloth colour, where its field passes 0.5
+    n = N.new('ShaderNodeAttribute'); n.attribute_name = attr; g = N.new('ShaderNodeMath'); g.operation = 'GREATER_THAN'; g.inputs[1].default_value = 0.5; bt.links.new(n.outputs['Fac'], g.inputs[0])
+    m_ = N.new('ShaderNodeMix'); m_.data_type = 'RGBA'; m_.inputs[7].default_value = (*colr, 1); bt.links.new(g.outputs[0], m_.inputs[0])
+    if prev is None: m_.inputs[6].default_value = (0.012, 0.013, 0.016, 1)
+    else: bt.links.new(prev, m_.inputs[6])
+    return m_.outputs[2]
+BANDC, STRIPEC = (0.045, 0.048, 0.056), (0.55, 0.56, 0.58)
+bt.links.new(layer('stripe', STRIPEC, layer('band', BANDC, None)), mx.inputs[7])
+bmat['band_colour'] = BANDC; bmat['stripe_colour'] = STRIPEC
 mr = N.new('ShaderNodeMix'); mr.inputs[2].default_value = ROUGH; mr.inputs[3].default_value = 0.8; bt.links.new(gt.outputs[0], mr.inputs[0]); bt.links.new(mr.outputs[0], bb.inputs['Roughness'])
 bb.inputs['IOR'].default_value = bs.inputs['IOR'].default_value
 for p in body.data.polygons: p.use_smooth = True
@@ -264,4 +348,5 @@ def shot(name, target, dist, az, el=0.0, lens=70):
     sc.render.filepath = f'{OUT}/{TAG}{name}.png'; bpy.ops.render.render(write_still=True); print('RENDER ok', name)
 shot('face', (0, 0, ZH), 1.0, 14, 2, 85); shot('neck', (0, 0, ZH - 0.11), 1.5, 40, 5, 85); shot('neckback', (0, 0, ZH - 0.11), 1.5, 150, 8, 85)
 shot('34', (0, 0, 1.3), 2.6, 35, 5, 70); shot('front', (0, 0, 0.9), 4.2, 0, 2, 70); shot('back', (0, 0, 0.9), 4.2, 180, 2, 70)
-bpy.ops.wm.save_as_mainfile(filepath=f'{OUT}/graft-{SEX}.blend'); print('DONE')
+bpy.ops.file.pack_all()  # textures travel inside the file
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.path.dirname(os.path.abspath(OUT)), f'gym_anatomy_character_{SEX}.blend')); print('DONE')
