@@ -48,14 +48,28 @@ if FEM and P('FLAT', 1):
     for _ in range(3):
         g = mark.copy(); g[E2[:, 0]] |= mark[E2[:, 1]]; g[E2[:, 1]] |= mark[E2[:, 0]]; mark = g & reg
     Pn[mark] = Ps[mark]; Pn = smooth(Pn, mark, 8)
+    zone = reg & (zz > 1.15) & (zz < 1.47) & (np.abs(Pn[:, 0]) < 0.2); Pn = smooth(Pn, zone, int(P('ZIT', 250)))
+    # the old bikini's knot and ring are folds: skin that turns back on itself. Found by normals that face inward, then relaxed flat
+    me.vertices.foreach_set('co', Pn.reshape(-1)); me.update(); me.vertices.foreach_get('normal', Nn.reshape(-1))
+    rad = Pn - np.array([0, 0.0, 0]) ; rad[:, 2] = 0; rad[:, 1] -= P('AXY', 0.0); rad /= np.maximum(1e-6, np.linalg.norm(rad, axis=1))[:, None]
+    sharp = zone & ((Nn * rad).sum(1) < P('KTH', -0.5))
+    print('FOLD seed', int(sharp.sum()), 'bbox', Pn[sharp].min(0).round(3) if sharp.any() else '', Pn[sharp].max(0).round(3) if sharp.any() else '')
+    for _ in range(int(P('KR', 10))):
+        g = sharp.copy(); g[E2[:, 0]] |= sharp[E2[:, 1]]; g[E2[:, 1]] |= sharp[E2[:, 0]]; sharp = g & zone
+    Pn = smooth(Pn, sharp, int(P('KIT', 900))); print('KNOTS', int(sharp.sum()))  # under the top: old cup seams and the knot are ironed out
     me.vertices.foreach_set('co', Pn.reshape(-1)); me.update(); print('FLATTENED', int(mark.sum()), 'of', int(reg.sum()))
+if P('DEC', 0.3 if FEM else 1) < 1:  # her sculpt is five times his: thinned for phones
+    dm = body.modifiers.new('Dec', 'DECIMATE'); dm.ratio = P('DEC', 0.3)
+    bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()
+    nd = bpy.data.meshes.new_from_object(body.evaluated_get(dg), depsgraph=dg); body.modifiers.remove(dm); body.data = nd
+    for p in body.data.polygons: p.use_smooth = True
 print('BODY verts', len(body.data.vertices), 'bbox y', min(v.co.y for v in body.data.vertices), max(v.co.y for v in body.data.vertices))
 def headbox(vs, top, depth=0.13):
     h = [c for c in vs if c.z > top - depth]
     return max(abs(c.x) for c in h) * 2, (min(c.y for c in h) + max(c.y for c in h)) / 2, min(c.y for c in h)
 bw, by, bfront = headbox([v.co for v in body.data.vertices], HT)
 print('BODY head width', round(bw, 3), 'centre y', round(by, 3), 'front y', round(bfront, 3))
-ZF, ZB = P('ZF', 1.465 if FEM else 1.482), P('ZB', 1.55)
+ZF, ZB = P('ZF', 1.445 if FEM else 1.482), P('ZB', 1.53 if FEM else 1.55)
 plane = lambda c: ZF + (ZB - ZF) * (c.y + 0.07) / 0.15
 # the sculpt's neck is coarse, with sharp grooves: around the cut it is eased, so head and body meet on a calm surface
 SB = P('SB', 0.045); bm = bmesh.new(); bm.from_mesh(body.data)
@@ -98,11 +112,11 @@ W = lambda: [b.matrix_world @ v.co for v in b.data.vertices]
 top = max(c.z for c in W()); hw, hy, hfront = headbox(W(), top, 0.13 * top / HT)
 s = bw / hw * P('HS', 1.0); b.scale = b.scale * s; bpy.context.view_layer.update()
 top = max(c.z for c in W()); hw, hy, hfront = headbox(W(), top)
-b.location.z += HT - top + P('DZ', 0); b.location.y += by - hy + P('DY', 0); bpy.context.view_layer.update()
+b.location.z += HT - top + P('DZ', -0.02 if FEM else 0); b.location.y += by - hy + P('DY', 0); bpy.context.view_layer.update()
 print('HEAD scale', round(s, 3), 'width', round(hw, 3))
 
 # ---- the cut: a tilted plane through the neck, lower in front
-ZF, ZB = P('ZF', 1.465 if FEM else 1.482), P('ZB', 1.55)
+ZF, ZB = P('ZF', 1.445 if FEM else 1.482), P('ZB', 1.53 if FEM else 1.55)
 plane = lambda c: ZF + (ZB - ZF) * (c.y + 0.07) / 0.15
 PCO = Vector((0, -0.07, ZF)); PNO = Vector((0, -(ZB - ZF), 0.15)).normalized()
 bm = bmesh.new(); bm.from_mesh(body.data)
@@ -110,13 +124,13 @@ bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_c
 mw = b.matrix_world.copy(); inv = mw.inverted()
 bm = bmesh.new(); bm.from_mesh(b.data)
 bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=inv @ (PCO - Vector((0, 0, P('TUCK', 0.02)))), plane_no=(mw.to_3x3().transposed() @ PNO).normalized(), clear_inner=True, dist=0.000001); bm.to_mesh(b.data); bm.free()
-FADE = P('FADE', 0.045)
+FADE = P('FADE', 0.055 if FEM else 0.045)
 vg = b.vertex_groups.new(name='snap'); col = b.data.color_attributes.new('blend', 'FLOAT_COLOR', 'POINT')
 for v in b.data.vertices:
     c = mw @ v.co; t = 1 - min(1, max(0, (c.z - plane(c)) / FADE)); under = c.z < plane(c); t = t * t * (3 - 2 * t)
     vg.add([v.index], t, 'REPLACE'); col.data[v.index].color = (t, t, t, 1)
 sd = b.modifiers.new('Sub', 'SUBSURF'); sd.levels = 1; sd.render_levels = 1
-sw = b.modifiers.new('Snap', 'SHRINKWRAP'); sw.target = ref; sw.vertex_group = 'snap'; sw.wrap_method = 'NEAREST_SURFACEPOINT'; sw.offset = -P('IN', 0.0005)
+sw = b.modifiers.new('Snap', 'SHRINKWRAP'); sw.target = ref; sw.vertex_group = 'snap'; sw.wrap_method = 'NEAREST_SURFACEPOINT'; sw.offset = -P('IN', 0)
 dt = b.modifiers.new('Nrm', 'DATA_TRANSFER'); dt.object = ref; dt.use_loop_data = True; dt.data_types_loops = {'CUSTOM_NORMAL'}; dt.loop_mapping = 'POLYINTERP_NEAREST'; dt.vertex_group = 'snap'
 
 # ---- make the head real geometry, then stitch: the body's cut edge is laid on the head so no collar stands proud
@@ -170,7 +184,7 @@ med = lambda k: sum(x[k] for x in smp) / len(smp)
 tone = Vector((med(0), med(1), med(2))); cnt = len(smp)
 tone = Vector([((x + 0.055) / 1.055) ** 2.4 if x > 0.04045 else x / 12.92 for x in tone]) if img.colorspace_settings.name == 'sRGB' else tone
 TAN = Vector((0.86, 0.72, 0.6)) if not FEM else Vector((0.9, 0.78, 0.68))
-tone = tone * P('LIFT', 1.12 if FEM else 1.0)
+LIFT = P('LIFT', 1.12 if FEM else 1.0); TAN = TAN * LIFT  # the lift goes on head and body alike, or the neck shows a band
 print('TONE', [round(x, 3) for x in tone], cnt)
 bs = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'); link = bs.inputs['Base Color'].links[0]; src = link.from_socket
 mix = nt.nodes.new('ShaderNodeMix'); mix.data_type = 'RGBA'; at = nt.nodes.new('ShaderNodeAttribute'); at.attribute_name = 'blend'
@@ -191,10 +205,10 @@ def cloth(c):
     if FEM:
         sh = min(z - P('S0', 0.74), P('S1', 1.05) - z, 0.36 - x)
         arm = capsule(q) - P('ARM', 0.082)
-        band = min(z - P('T0', 1.15), P('T1', 1.36) - P('TS', 0.9) * max(0, x - P('SX1', 0.10)) - z, arm)
+        band = min(z - P('T0', 1.15), P('T1', 1.36) - P('TS', 0.9) * max(0, x - P('SX1', 0.12)) - z, arm)
         rz = P('NF', 0.125) + (P('NB', 0.10) - P('NF', 0.125)) * ss(-0.03, 0.05, y); rx = P('NX', 0.066)
         hole = (math.sqrt((x / rx) ** 2 + ((z - P('NZ', 1.5)) / rz) ** 2) - 1) * rx
-        strap = min(P('SX1', 0.10) - x, hole, z - 1.3, arm + 0.03)
+        strap = min(P('SX1', 0.12) - x, hole, z - 1.3, arm + 0.03)
         return max(sh, band, strap)
     return min(z - P('S0', 0.67), P('S1', 1.0) - z, 0.33 - x)
 ca = body.data.color_attributes.new('cloth', 'FLOAT_COLOR', 'POINT')
