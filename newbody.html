@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- Test page: does the new grafted character survive GLB export? /newbody.html?sex=male|female -->
+<html>
+<head><meta charset="utf-8"><title>New body test</title>
+<style>html,body{margin:0;height:100%;background:#14161c;overflow:hidden}canvas{display:block}</style></head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const sex = new URLSearchParams(location.search).get('sex') || 'male';
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x14161c);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.35;
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 50);
+const controls = new OrbitControls(camera, renderer.domElement);
+const key = new THREE.DirectionalLight(0xfff4e6, 2.4); key.position.set(2.4, 3, 2.2); scene.add(key);
+const fill = new THREE.DirectionalLight(0xccd9ff, 0.5); fill.position.set(-2.4, 1.4, 1.8); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffccaa, 1.4); rim.position.set(0.5, 2.4, -2.8); scene.add(rim);
+
+const side = await (await fetch(`/models/new/${sex}.json`)).json();
+const tone = new THREE.Color().setRGB(...side.tone), clothCol = new THREE.Color().setRGB(...side.cloth);
+const gltf = await new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath('/draco/')).loadAsync(`/models/new/${sex}.glb`);
+const report = [];
+gltf.scene.traverse((o) => {
+  if (!o.isMesh) return;
+  const g = o.geometry, m = o.material; report.push([o.name, m.name, Object.keys(g.attributes).join(','), g.attributes.position.count, !!m.map, m.transparent]);
+  if (g.attributes._cloth) { // the body: flat skin tone, gym wear where the field passes 0.5
+    o.material = new THREE.MeshStandardMaterial({ color: tone, roughness: 0.7 });
+    const bandCol = new THREE.Color().setRGB(...(side.band || side.cloth)), stripeCol = new THREE.Color().setRGB(...(side.stripe || side.cloth));
+    o.material.onBeforeCompile = (s) => {
+      s.uniforms.uCloth = { value: clothCol }; s.uniforms.uBand = { value: bandCol }; s.uniforms.uStripe = { value: stripeCol };
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float _cloth, _band, _stripe; varying vec3 vWear;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWear = vec3(_cloth, _band, _stripe);');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uCloth, uBand, uStripe; varying vec3 vWear;\nfloat edge(float v) { float w = fwidth(v); return smoothstep(0.5 - w, 0.5 + w, v); }')
+        .replace('#include <color_fragment>', '#include <color_fragment>\nfloat cl = edge(vWear.x); vec3 wear = mix(mix(uCloth, uBand, edge(vWear.y)), uStripe, edge(vWear.z)); diffuseColor.rgb = mix(diffuseColor.rgb, wear, cl);')
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.8, cl);');
+    };
+  } else if (g.attributes._blend) { // the head: its texture fades into the body's tone down the neck
+    m.transparent = false; m.alphaTest = 0; m.depthWrite = true; m.roughness = 0.7; m.metalness = 0;
+    m.onBeforeCompile = (s) => {
+      s.uniforms.uTone = { value: tone };
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float _blend; varying float vBlend;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlend = _blend;');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uTone; varying float vBlend;')
+        .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uTone, vBlend); diffuseColor.a = 1.0;');
+    };
+  } else { // hair, brows, lashes, eyes: cut-out textures
+    const eye = /low-poly|high-poly/.test(m.name), fine = /eyebrow|eyelash/.test(m.name);
+    m.metalness = 0; m.side = THREE.DoubleSide;
+    if (eye) { m.transparent = false; m.alphaTest = 0; m.depthWrite = true; m.roughness = 0.25; }
+    else if (fine) { m.transparent = true; m.alphaTest = 0.02; m.depthWrite = false; m.roughness = 0.7; o.renderOrder = 2; } // thin hairs: blended, or they turn into solid bars
+    else { m.transparent = false; m.alphaTest = 0.5; m.alphaToCoverage = true; m.depthWrite = true; m.roughness = 0.6; } // hair cards: cut out, edges softened by MSAA
+    if (m.clearcoat !== undefined) m.clearcoat = 0;
+  }
+});
+scene.add(gltf.scene);
+const H = side.height;
+const VIEWS = { front: [0, 0.9, 4.6, 0.9], back: [0, 0.9, -4.6, 0.9], face: [0.25, H - 0.1, 0.95, H - 0.12], neck: [0.9, H - 0.2, 1.2, H - 0.28], q: [1.6, 1.4, 2.2, 1.25], nb: [0.4, H - 0.15, -1.1, H - 0.25] };
+window.__view = (n) => { const v = VIEWS[n]; camera.position.set(v[0], v[1], v[2]); controls.target.set(0, v[3], 0); controls.update(); renderer.render(scene, camera); };
+window.__report = report; window.__t = { scene, camera, renderer, controls, THREE, gltf, GLTFLoader, DRACOLoader };
+__view(new URLSearchParams(location.search).get('v') || 'front');
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+window.__ok = true;
+</script>
+</body>
+</html>
