@@ -6,7 +6,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BODIES } from './bodies.js';
 import { GROUP_BY_ID, groupOf, parseName, partOf } from './groups.js';
 import { bodyUniforms, lightGroups, lightPart, loadBody, setBodyTone, withBodyIdle } from './body.js';
-import { buildFitted, decodeFit } from './fitted.js';
+import { buildFitted, decodeFit, UNDER } from './fitted.js';
 import { equipmentLabel, groupsOf, listFor, loadExercises, weightsFor } from './workouts.js';
 import { ROLE_COLORS, demoState, setDemoPlaying, setDemoSpeed, showDemo, stopDemo, updateDemo } from './demo.js';
 
@@ -422,14 +422,22 @@ function applySex() {
 // (whose picking draws the body with its children). It is loaded when the skin is first faded.
 const fits = {}; // sex -> promise of the group (null if it could not be made)
 let skinAlpha = 1;
+/** A muscle's material leaves out what lies under skin that stays solid (aUnder, fitted.js): face, hand, foot. */
+function underSkin(m) {
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; varying float vUnder;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder;').replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`);
+  };
+  return m;
+}
 function makeFitted(which, buf, b) {
   const base = fitBase(), mats = {}, pieces = [];
   records.forEach((r, m) => {
     if (r.structure.system !== 'muscular') return;
-    const material = (mats[r.kind] ||= withBodyIdle(new THREE.MeshStandardMaterial({ color: LOOKS.color[r.kind][0], roughness: 0.5, metalness: 0 }), b.uniforms));
+    const material = (mats[r.kind] ||= withBodyIdle(underSkin(new THREE.MeshStandardMaterial({ color: LOOKS.color[r.kind][0], roughness: 0.5, metalness: 0 })), b.uniforms));
     pieces.push({ name: r.mesh.name, index: r.male.index, count: r.male.attributes.position.count, mirrored: base[m].determinant() < 0, material, data: { rec: r } });
   });
-  const g = buildFitted(decodeFit(buf), pieces);
+  const g = buildFitted(decodeFit(buf), pieces, b.fadeAt);
   g.name = `fit-${which}`;
   g.visible = false;
   scene.add(g);
@@ -443,20 +451,47 @@ async function loadFitted(which) {
   ]);
   return makeFitted(which, buf, b);
 }
+const fitThere = {}; // sex -> the group, once it is loaded
 function syncFitted() {
   const want = view === 'body' && skinAlpha < 1;
   if (want && !fits[sex] && bodies[sex]) {
     const which = sex;
     fits[which] = loadFitted(which).catch((err) => { console.error(err); fits[which] = null; return null; });
   }
-  for (const k in fits) fits[k]?.then((g) => { if (g) g.visible = view === 'body' && k === sex && skinAlpha < 1; });
+  for (const k in fits) fits[k]?.then((g) => { fitThere[k] = g; if (g) g.visible = view === 'body' && k === sex && skinAlpha < 1; applySkin(); });
+  applySkin();
   return fits[sex] || Promise.resolve(null);
+}
+/** Puts the fade on the body that is shown. Its skin stays solid until its muscles are there: no hollow figure. */
+function applySkin() {
+  const there = !!fitThere[sex];
+  if (body && view === 'body') body.fade(there ? skinAlpha : 1);
+  const el = $('skin-slider');
+  el.classList.toggle('busy', view === 'body' && skinAlpha < 1 && !there && !!fits[sex]);
+  el.style.setProperty('--v', skinAlpha.toFixed(4));
+  el.setAttribute('aria-valuenow', Math.round(skinAlpha * 100));
+  el.setAttribute('aria-valuetext', skinAlpha > 0.98 ? 'Skin' : skinAlpha < 0.02 ? 'Muscles' : `Skin ${Math.round(skinAlpha * 100)}%`);
 }
 /** Fades the skin of the body (0: gone, 1: solid) so the muscles under it show. Resolves when they are there. */
 function skinOpacity(v) {
   skinAlpha = THREE.MathUtils.clamp(+v || 0, 0, 1);
-  for (const k in bodies) bodies[k]?.then((b) => b.fade(skinAlpha), () => {});
+  if (skinAlpha > 0.985) skinAlpha = 1; else if (skinAlpha < 0.015) skinAlpha = 0; // the ends of the slider: the plain skin (drawn in one pass), the muscles
   return syncFitted().then(() => skinAlpha);
+}
+// The slider at the right edge: skin at the top, muscles at the bottom. Nothing is kept between visits.
+{
+  const el = $('skin-slider'), track = el.querySelector('.ss-track');
+  let held = false;
+  const at = (e) => { const r = track.getBoundingClientRect(); skinOpacity(1 - (e.clientY - r.top) / r.height); };
+  el.addEventListener('pointerdown', (e) => { if (e.button) return; held = true; el.setPointerCapture(e.pointerId); el.classList.add('held'); at(e); });
+  el.addEventListener('pointermove', (e) => { if (held) at(e); });
+  const up = () => { held = false; el.classList.remove('held'); };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+  el.addEventListener('keydown', (e) => {
+    const step = { ArrowUp: 0.05, ArrowRight: 0.05, ArrowDown: -0.05, ArrowLeft: -0.05, PageUp: 0.2, PageDown: -0.2 }[e.key];
+    if (step) skinOpacity(Math.round((skinAlpha + step) * 20) / 20); else if (e.key === 'Home') skinOpacity(1); else if (e.key === 'End') skinOpacity(0); else return;
+    e.preventDefault();
+  });
 }
 
 // ---------------------------------------------------------------- what is drawn
@@ -919,7 +954,6 @@ async function showView() {
       if (!bodies[sex]) { wait(`Loading the ${sex} body…`); $('load-pct').textContent = ''; }
       body = await (bodies[sex] ||= loadBody(sex, bodyLoader));
       if (!body.mesh.parent) scene.add(body.mesh);
-      body.fade(skinAlpha);
     } else {
       if (!loaded) wait(`Loading ${sex} anatomy…`);
       await (loading ||= loadAll());
@@ -947,7 +981,7 @@ async function showView() {
   applyLook();
   relight();
   $('loading').classList.add('hidden');
-  for (const id of ['topbar', 'toolbar']) $(id).classList.remove('hidden');
+  for (const id of ['topbar', 'toolbar', 'skin-slider']) $(id).classList.remove('hidden');
   ready = true;
   return true;
 }

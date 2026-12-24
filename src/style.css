@@ -181,3 +181,32 @@ body[data-view='body'] .only-muscles, body[data-view='body'] #p-actions, body[da
 .chips button:hover { color: var(--text); }
 .chips button.on { border-color: var(--accent); color: var(--accent); background: rgba(255, 90, 31, 0.12); }
 .chips button small { font-weight: 600; opacity: 0.75; margin-left: 4px; }
+
+/* ---------- skin slider (Body view): skin at the top, muscles at the bottom ---------- */
+#skin-slider {
+  --v: 1; position: fixed; z-index: 10; right: 14px; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 10px; width: 58px; padding: 12px 0 11px;
+  border: 1px solid var(--line); border-radius: 29px; background: var(--panel); backdrop-filter: blur(10px);
+  touch-action: none; user-select: none; -webkit-user-select: none; cursor: ns-resize; outline: none; transition: border-color 0.15s, right 0.3s ease;
+}
+#skin-slider:hover, #skin-slider.held { border-color: rgba(255, 255, 255, 0.28); }
+#skin-slider:focus-visible { border-color: var(--accent); }
+.ss-end { display: grid; justify-items: center; gap: 3px; font-size: 10.5px; font-weight: 650; letter-spacing: 0.02em; color: var(--muted); pointer-events: none; }
+.ss-end svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ss-track { position: relative; width: 6px; margin: 13px 0; height: min(230px, 30vh); border-radius: 3px; background: rgba(255, 255, 255, 0.12); pointer-events: none; }
+.ss-fill { position: absolute; left: 0; right: 0; bottom: 0; top: calc((1 - var(--v)) * 100%); border-radius: 3px; background: var(--accent); opacity: 0.85; }
+.ss-thumb {
+  position: absolute; left: 50%; top: calc((1 - var(--v)) * 100%); width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%;
+  background: #fff; border: 3px solid var(--accent); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5); transition: transform 0.12s;
+}
+#skin-slider.held .ss-thumb { transform: scale(1.12); }
+/* the muscles are on their way: a ring turns round the thumb */
+#skin-slider.busy .ss-thumb::after { content: ''; position: absolute; inset: -8px; border-radius: 50%; border: 2.5px solid transparent; border-top-color: #fff; border-right-color: #fff; animation: spin 0.7s linear infinite; }
+body[data-view='muscles'] #skin-slider { display: none; }
+body.has-panel #skin-slider { right: 378px; } /* beside the panel (350 + 14 + 14) */
+@media (max-width: 760px) {
+  #skin-slider { right: 8px; width: 52px; }
+  .ss-end { font-size: 10px; }
+  body.has-panel #skin-slider { right: 8px; top: 62px; transform: none; padding: 9px 0 8px; gap: 8px; } /* above the sheet (52vh at most) */
+  body.has-panel .ss-track { height: min(150px, 18vh); }
+}

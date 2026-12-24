@@ -16,13 +16,16 @@ export const bodyUniforms = {
   uBand: { value: new THREE.Color(0x34373f) }, uStripe: { value: new THREE.Color(0xb9bcc4) }, // its waistband and side stripe
   uCav: { value: 1 }, // how strongly the grooves between the muscles are drawn
   uPart: { value: new THREE.Vector3(0, -1, 2) }, // one part of a group picked out: group index (0: none), from, to (of aPart)
+  uSkin: { value: 1 }, // how solid the skin is where it fades (aFade), 0..1
+  uLift: { value: 0 }, // see-through skin: metres the wear is drawn nearer the eye than it lies (see `lift` below)
 };
 
 const GLSL = /* glsl */ `
-attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear;
-uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart;
+attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear; attribute float aFade;
+uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart; uniform float uLift;
 uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck;
-varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn;
+varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn; varying float vFade;
+invariant gl_Position; // the skin is drawn twice when it is see-through (depth, then colour): both have to land on the same depth
 vec3 rotX(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(d.x, k * d.y - s * d.z, s * d.y + k * d.z); }
 vec3 rotZ(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(k * d.x - s * d.y, s * d.x + k * d.y, d.z); }
 vec3 bodyIdle(vec3 p) {
@@ -57,6 +60,10 @@ vec3 bodyIdle(vec3 p) {
   return p;
 }`;
 
+// The muscles are fitted a hair under the skin and here and there come through it by less than a millimetre.
+// Under see-through skin that is nothing, but on the black wear it is a bright dot. So the wear's depth (not its
+// place on the screen) is drawn a little nearer the eye while the skin is see-through.
+const LIFT = 'mvPosition.xyz -= normalize(mvPosition.xyz) * (uLift * aCloth);';
 function landmarkUniforms(L) {
   return {
     uS: { value: new THREE.Vector3(...L.S) },
@@ -98,15 +105,16 @@ function material(own, source) {
         `vFa = aFa; vFb = aFb;
          vWa = aFa * vec4(uW[int(aGa.x + 0.5)], uW[int(aGa.y + 0.5)], uW[int(aGa.z + 0.5)], uW[int(aGa.w + 0.5)]);
          vWb = aFb * vec4(uW[int(aGb.x + 0.5)], uW[int(aGb.y + 0.5)], uW[int(aGb.z + 0.5)], uW[int(aGb.w + 0.5)]);
-         vCav = aCav; vCloth = aCloth; vWear = aWear; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
+         vCav = aCav; vCloth = aCloth; vWear = aWear; vFade = aFade; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
          vec4 mvPosition = vec4( transformed, 1.0 );
          vec4 idleWorld = modelMatrix * mvPosition;
          idleWorld.xyz = bodyIdle( idleWorld.xyz );
          mvPosition = viewMatrix * idleWorld;
+         ${LIFT}
          gl_Position = projectionMatrix * mvPosition;`,
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform vec3 uBand; uniform vec3 uStripe; varying vec2 vWear; uniform float uCav; uniform vec3 uPart; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform vec3 uBand; uniform vec3 uStripe; varying vec2 vWear; uniform float uCav; uniform vec3 uPart; uniform float uSkin; varying float vFade; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;')
       // Every group has one of eight channels, no two neighbours the same. A channel holds how much of its group
       // is here: 1 inside, falling to 0 across the border. The strongest channel is the group of this pixel,
       // which gives a flat fill with a sharp edge, and where the two strongest are level the border is drawn:
@@ -143,7 +151,10 @@ function material(own, source) {
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol, hAmt);
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
   diffuseColor.rgb *= 1.0 + uCav * (0.22 * max(-vCav, 0.0) - 0.62 * max(vCav, 0.0)) * (1.0 - 0.45 * hAmt);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.035, 0.06), hLine * 0.82);`)
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.035, 0.06), hLine * 0.82);
+  // see-through skin (only when the material blends): head end of the neck, hands, feet and the wear stay solid,
+  // and a muscle that is lit keeps enough of its colour to be seen over what is under the skin
+  diffuseColor.a = max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), max(hAmt * 0.62, hLine * 0.82));`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * hAmt * 0.12;');
   };
@@ -400,15 +411,57 @@ function along(p, a, b) {
   return { t, d };
 }
 
-/** Fades a material of the figure, 0..1; 1 is as it was made. Plain blending: the surface stops writing depth. */
-function fadeMaterial(m, v) {
-  const u = (m.userData.solid ||= { transparent: m.transparent, depthWrite: m.depthWrite, opacity: m.opacity, alphaTest: m.alphaTest, toCoverage: m.alphaToCoverage });
-  const see = v < 0.999, transparent = see || u.transparent, toCoverage = see ? false : u.toCoverage;
-  if (m.transparent !== transparent || m.alphaToCoverage !== toCoverage) { m.transparent = transparent; m.alphaToCoverage = toCoverage; m.needsUpdate = true; }
-  m.depthWrite = see ? false : u.depthWrite;
-  m.opacity = u.opacity * v;
-  m.alphaTest = u.alphaTest * Math.max(v, 0.01); // hair and brows are cut out by alpha: the cut fades with them
-  m.visible = v > 0.004;
+// The skin seen through: plain blending would show its far side and the arm through the chest, in whatever order
+// the triangles come. So its depth is drawn first, without colour, and the colour then only where it is nearest.
+// Both are in the transparent list (after the muscles, which are opaque), the depth before the colour by renderOrder.
+function depthMaterial(own) {
+  const m = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, depthWrite: true });
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, bodyUniforms, own);
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${GLSL}`).replace('#include <project_vertex>',
+      `vec4 mvPosition = vec4( transformed, 1.0 );
+       vec4 idleWorld = modelMatrix * mvPosition;
+       idleWorld.xyz = bodyIdle( idleWorld.xyz );
+       mvPosition = viewMatrix * idleWorld;
+       ${LIFT}
+       gl_Position = projectionMatrix * mvPosition;`);
+  };
+  return m;
+}
+
+/**
+ * (x, y, z) at rest -> 1 where the skin fades, 0 where it stays solid, with a band of a few centimetres between.
+ *   neck: up to the lower rim of the head's skin (measured round the neck, as it lies lower in front than behind)
+ *   hand: from the wrist on, along the forearm.  foot: from the ankle down.
+ * L.fade gives the bands in metres, each as [fades fully, solid]: neck below the rim, wrist along the forearm past W
+ * (negative: before it), ankle above A.
+ */
+function fadeMask(L, headGeo) {
+  const F = L.fade || {}, NK = F.neck || [0.041, 0.006], WR = F.wrist || [-0.04, -0.005], AN = F.ankle || [0.055, 0.02];
+  const K = 24, rim = new Float32Array(K).fill(Infinity), zc = -0.02;
+  if (headGeo) {
+    const hp = headGeo.attributes.position;
+    for (let i = 0; i < hp.count; i++) {
+      const k = Math.floor(((Math.atan2(hp.getX(i), hp.getZ(i) - zc) / (2 * Math.PI) + 1) % 1) * K) % K;
+      if (hp.getY(i) < rim[k]) rim[k] = hp.getY(i);
+    }
+  }
+  for (let k = 0; k < K; k++) if (rim[k] === Infinity) rim[k] = L.chin; // no head of its own: the chin
+  const E = L.E, fx = L.W[0] - E[0], fy = L.W[1] - E[1], fz = L.W[2] - E[2], fore = Math.hypot(fx, fy, fz);
+  const top = L.A[1] + AN[0], low = L.trunk[4] - 0.08, reach = Math.min(E[1], L.W[1]) - 0.3;
+  return (x, y, z) => {
+    let w = 1 - smooth(y, L.A[1] + AN[1], L.A[1] + AN[0]); // foot
+    if (y > L.trunk[4] - 0.08) { // neck
+      const a = ((Math.atan2(x, z - zc) / (2 * Math.PI) + 1) % 1) * K - 0.5, k = Math.floor(a), t = a - k;
+      const r = rim[(k + K) % K] * (1 - t) + rim[(k + 1) % K] * t;
+      w = Math.max(w, smooth(y, r - NK[0], r - NK[1]));
+    }
+    if (y > top && y < low && (y < reach || Math.abs(x) < E[0] - 0.2)) return 1; // most of the figure: no end of it near (this runs for every vertex of the muscles too)
+    // hand: how far along the forearm, and how far from its line (as `along`, without making an object)
+    const px = Math.abs(x) - E[0], py = y - E[1], pz = z - E[2], t = (px * fx + py * fy + pz * fz) / (fore * fore);
+    if (t > 0.5 && Math.hypot(px - fx * t, py - fy * t, pz - fz * t) < 0.15) w = Math.max(w, smooth((t - 1) * fore, WR[0], WR[1]));
+    return 1 - w;
+  };
 }
 
 /** Loads the sculpt of one sex: { mesh, height, groupAt(hit), boxOf(group, x) }. */
@@ -693,6 +746,9 @@ export async function loadBody(sex, loader) {
   const drawn = material(own, src.material), picking = pickMaterial(own);
   const mesh = new THREE.Mesh(geo, drawn);
   mesh.frustumCulled = false;
+  mesh.renderOrder = 1; // when it blends: after its own depth (0.5), before the brows and lashes (2)
+  const depth = new THREE.Mesh(geo, depthMaterial(own));
+  depth.frustumCulled = false; depth.renderOrder = 0.5; depth.visible = false; depth.name = 'skin-depth';
   mesh.name = `body-${sex}`;
   const head = new THREE.Group(); head.name = 'head';
   for (const o of extras) {
@@ -700,13 +756,30 @@ export async function loadBody(sex, loader) {
     const part = new THREE.Mesh(o.geometry, o.material); part.name = o.name; part.renderOrder = o.renderOrder;
     dressHead(part, own, own.skin); head.add(part);
   }
-  mesh.add(head);
+  mesh.add(head, depth);
+  // Where the skin fades (aFade: 1) and where it stays solid (0): the head end of the neck, the hands, the feet.
+  // By where a point lies at rest, against the landmarks and the lower rim of the head's skin, so the same
+  // measure serves the muscles under the skin (fadeAt) and no vertex order is assumed.
+  const fadeAt = fadeMask(L, head.children.find((o) => o.geometry.attributes._blend)?.geometry);
+  const fadeW = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) fadeW[i] = fadeAt(pos.getX(i), pos.getY(i), pos.getZ(i));
+  geo.setAttribute('aFade', new THREE.BufferAttribute(fadeW, 1));
   return {
-    mesh, head, skin: own.skin || null,
+    mesh, head, skin: own.skin || null, fadeAt,
     height: B.height,
     uniforms: own, // where this body's joints are, for what moves with it (withBodyIdle)
-    /** Fades the skin with head and hair, 0..1, to show what is under it. Picking is not affected. */
-    fade(v) { fadeMaterial(drawn, v); for (const o of head.children) fadeMaterial(o.material, v); },
+    /**
+     * Fades the skin, 0..1, to show what is under it; head, hair, hands, feet and wear stay as they are.
+     * Picking is not affected. (The amount is one for all bodies: bodyUniforms.uSkin.)
+     */
+    fade(v) {
+      const see = v < 0.999;
+      bodyUniforms.uSkin.value = see ? v : 1;
+      bodyUniforms.uLift.value = see ? 0.006 : 0;
+      if (drawn.transparent !== see) { drawn.transparent = see; drawn.needsUpdate = true; }
+      drawn.depthWrite = !see; // its depth is there already
+      depth.visible = see;
+    },
     /** The group at a point of the canvas (CSS pixels from its top left, of w x h): { id, side } or null. */
     pick(renderer, camera, x, y, w, h) {
       pickCamera.copy(camera, false);
@@ -714,13 +787,14 @@ export async function loadBody(sex, loader) {
       pickCamera.setViewOffset(w, h, (v ? v.offsetX : 0) + x, (v ? v.offsetY : 0) + y, 1, 1);
       const target = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
       renderer.getClearColor(clear);
-      mesh.material = picking; head.visible = false;
+      const veil = depth.visible;
+      mesh.material = picking; head.visible = false; depth.visible = false;
       renderer.setRenderTarget(pickTarget);
       renderer.setClearColor(0x000000, 0);
       renderer.clear();
       renderer.render(mesh, pickCamera);
       renderer.readRenderTargetPixels(pickTarget, 0, 0, 1, 1, pixel);
-      mesh.material = drawn; head.visible = true;
+      mesh.material = drawn; head.visible = true; depth.visible = veil;
       renderer.setRenderTarget(target);
       renderer.setClearColor(clear, alpha);
       const g = pixel[3] ? pixel[0] : 0;

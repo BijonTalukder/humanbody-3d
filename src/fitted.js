@@ -3,6 +3,8 @@
 import * as THREE from 'three';
 
 const MAGIC = 0x31463348; // 'H3F1'
+/** Skin that is this near solid hides what is under it: below it a muscle is left out (pieces here, pixels in the material). */
+export const UNDER = 0.02;
 
 /** { meshes, verts, origin, size, counts, pos (Uint16), arm (Uint8) } of a baked file. */
 export function decodeFit(buf) {
@@ -23,14 +25,18 @@ export function decodeFit(buf) {
  * A piece's positions stay as they are in the file (16 bit); its matrix puts them in the world. Pieces whose
  * mesh in the model mirrors were written mirrored and are mirrored back here, which keeps their triangles
  * facing outwards.
+ *   fadeAt(x, y, z): 1 where the skin over a point fades, 0 where it stays solid (body.js). With it every vertex
+ *   gets `aUnder` (that number), for the material to leave out what lies under solid skin, and a piece that lies
+ *   under solid skin altogether (face, hand, foot) is not drawn and not raycast: userData.under, visible = false.
+ *   The group's userData.pieces counts both: { drawn, hidden }.
  */
-export function buildFitted(fit, pieces) {
+export function buildFitted(fit, pieces, fadeAt = null) {
   if (fit.meshes !== pieces.length) throw new Error(`the fit has ${fit.meshes} pieces, the model ${pieces.length}`);
   const group = new THREE.Group();
   const [x0, y0, z0] = fit.origin, s = fit.size;
   const plain = new THREE.Matrix4().set(s, 0, 0, x0, 0, s, 0, y0, 0, 0, s, z0, 0, 0, 0, 1);
   const flip = new THREE.Matrix4().set(-s, 0, 0, x0 + s, 0, s, 0, y0, 0, 0, s, z0, 0, 0, 0, 1);
-  let at = 0;
+  let at = 0, hidden = 0;
   pieces.forEach((p, m) => {
     const n = fit.counts[m];
     if (n !== p.count) throw new Error(`piece ${m} (${p.name}) has ${p.count} vertices, the fit ${n}`);
@@ -38,13 +44,28 @@ export function buildFitted(fit, pieces) {
     geo.setIndex(p.index);
     geo.setAttribute('position', new THREE.BufferAttribute(fit.pos.subarray(at * 3, (at + n) * 3), 3, true));
     geo.setAttribute('aArm', new THREE.BufferAttribute(fit.arm.subarray(at * 2, (at + n) * 2), 2, true));
-    geo.computeVertexNormals();
+    let seen = 1;
+    if (fadeAt) {
+      const under = new Uint8Array(n), k = s / 65535;
+      seen = 0;
+      for (let i = 0, j = at * 3; i < n; i++, j += 3) {
+        const x = p.mirrored ? x0 + s - fit.pos[j] * k : x0 + fit.pos[j] * k;
+        const w = fadeAt(x, y0 + fit.pos[j + 1] * k, z0 + fit.pos[j + 2] * k);
+        if (w > seen) seen = w;
+        under[i] = Math.round(w * 255);
+      }
+      geo.setAttribute('aUnder', new THREE.BufferAttribute(under, 1, true));
+    }
+    const hide = seen < UNDER;
+    if (!hide) geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, p.material);
-    mesh.name = p.name; mesh.userData = p.data || {};
+    mesh.name = p.name; mesh.userData = { ...(p.data || {}), under: hide };
+    if (hide) { mesh.visible = false; mesh.raycast = () => {}; hidden++; } // (a raycaster does not look at `visible`)
     mesh.matrixAutoUpdate = false; mesh.matrix.copy(p.mirrored ? flip : plain);
     mesh.frustumCulled = false; // it moves on the GPU
     group.add(mesh);
     at += n;
   });
+  group.userData.pieces = { drawn: pieces.length - hidden, hidden };
   return group;
 }
