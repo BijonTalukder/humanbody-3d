@@ -153,12 +153,16 @@ function material(own, source) {
 // The head and what sits on it (hair, brows, lashes, eyes) come as meshes of their own. They move with the body's
 // idle motion (same function, no arm weights) and are never lit as a muscle.
 const HEAD_GLSL = GLSL.replace(/attribute float aGroup;[^\n]*\n/, 'const vec2 aArm = vec2(0.0);\n').replace(/varying float vCav;[^\n]*\n/, '');
-function withIdle(m, own) {
+// What is fitted under the skin (src/fitted.js) moves the same way, with arm weights of its own.
+const INNER_GLSL = GLSL.replace(/attribute float aGroup;[^\n]*\n/, 'attribute vec2 aArm;\n').replace(/varying float vCav;[^\n]*\n/, '');
+/** Gives a material the idle motion of a body (`own`: that body's `uniforms`); its geometry carries aArm. */
+export const withBodyIdle = (m, own) => withIdle(m, own, INNER_GLSL);
+function withIdle(m, own, glsl = HEAD_GLSL) {
   const before = m.onBeforeCompile;
   m.onBeforeCompile = (shader, r) => {
     before?.(shader, r);
     Object.assign(shader.uniforms, { uTime: bodyUniforms.uTime, uIdle: bodyUniforms.uIdle }, own);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${HEAD_GLSL}`).replace('#include <project_vertex>',
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${glsl}`).replace('#include <project_vertex>',
       `vec4 mvPosition = vec4( transformed, 1.0 );
        vec4 idleWorld = modelMatrix * mvPosition;
        idleWorld.xyz = bodyIdle( idleWorld.xyz );
@@ -178,7 +182,7 @@ function dressHead(o, own, skin) {
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float _blend; varying float vBlend;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlend = _blend;');
       s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uTone; uniform vec3 uTint; uniform float uTintOn; varying float vBlend;')
         .replace('#include <map_fragment>', `#include <map_fragment>
-  diffuseColor.rgb = mix(diffuseColor.rgb, uTone, vBlend); diffuseColor.a = 1.0;
+  diffuseColor.rgb = mix(diffuseColor.rgb, uTone, vBlend); diffuseColor.a = opacity; // the texture's alpha is not used; opacity is 1 unless the skin is faded
   // one colour for the whole figure (grey, bronze): the face keeps its light and dark, not its colours
   diffuseColor.rgb = mix(diffuseColor.rgb, uTint * (0.55 + 0.9 * dot(diffuseColor.rgb, vec3(0.3, 0.5, 0.2)) / max(dot(uTone, vec3(0.3, 0.5, 0.2)), 0.01)), uTintOn);`);
     };
@@ -394,6 +398,17 @@ function along(p, a, b) {
   const t = ((p.x - a[0]) * abx + (p.y - a[1]) * aby + (p.z - a[2]) * abz) / (abx * abx + aby * aby + abz * abz);
   const d = Math.hypot(p.x - a[0] - abx * t, p.y - a[1] - aby * t, p.z - a[2] - abz * t);
   return { t, d };
+}
+
+/** Fades a material of the figure, 0..1; 1 is as it was made. Plain blending: the surface stops writing depth. */
+function fadeMaterial(m, v) {
+  const u = (m.userData.solid ||= { transparent: m.transparent, depthWrite: m.depthWrite, opacity: m.opacity, alphaTest: m.alphaTest, toCoverage: m.alphaToCoverage });
+  const see = v < 0.999, transparent = see || u.transparent, toCoverage = see ? false : u.toCoverage;
+  if (m.transparent !== transparent || m.alphaToCoverage !== toCoverage) { m.transparent = transparent; m.alphaToCoverage = toCoverage; m.needsUpdate = true; }
+  m.depthWrite = see ? false : u.depthWrite;
+  m.opacity = u.opacity * v;
+  m.alphaTest = u.alphaTest * Math.max(v, 0.01); // hair and brows are cut out by alpha: the cut fades with them
+  m.visible = v > 0.004;
 }
 
 /** Loads the sculpt of one sex: { mesh, height, groupAt(hit), boxOf(group, x) }. */
@@ -689,6 +704,9 @@ export async function loadBody(sex, loader) {
   return {
     mesh, head, skin: own.skin || null,
     height: B.height,
+    uniforms: own, // where this body's joints are, for what moves with it (withBodyIdle)
+    /** Fades the skin with head and hair, 0..1, to show what is under it. Picking is not affected. */
+    fade(v) { fadeMaterial(drawn, v); for (const o of head.children) fadeMaterial(o.material, v); },
     /** The group at a point of the canvas (CSS pixels from its top left, of w x h): { id, side } or null. */
     pick(renderer, camera, x, y, w, h) {
       pickCamera.copy(camera, false);

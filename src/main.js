@@ -5,7 +5,8 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BODIES } from './bodies.js';
 import { GROUP_BY_ID, groupOf, parseName, partOf } from './groups.js';
-import { bodyUniforms, lightGroups, lightPart, loadBody, setBodyTone } from './body.js';
+import { bodyUniforms, lightGroups, lightPart, loadBody, setBodyTone, withBodyIdle } from './body.js';
+import { buildFitted, decodeFit } from './fitted.js';
 import { equipmentLabel, groupsOf, listFor, loadExercises, weightsFor } from './workouts.js';
 import { ROLE_COLORS, demoState, setDemoPlaying, setDemoSpeed, showDemo, stopDemo, updateDemo } from './demo.js';
 
@@ -395,6 +396,14 @@ function buildFemale() {
 }
 
 let baseScale = 1, basePos = new THREE.Vector3();
+/** The world matrix of every record with the figure at its male size and place (what the fit is made from). */
+function fitBase() {
+  const s = root.scale.x, p = root.position.clone();
+  root.scale.setScalar(baseScale); root.position.copy(basePos); root.updateMatrixWorld(true);
+  const out = records.map((r) => r.mesh.matrixWorld.clone());
+  root.scale.setScalar(s); root.position.copy(p); root.updateMatrixWorld(true);
+  return out;
+}
 function applySex() {
   const female = sex === 'female';
   if (female && !records[0].female) buildFemale();
@@ -405,6 +414,49 @@ function applySex() {
   root.updateMatrixWorld(true);
   measureLandmarks();
   $('sex-label').textContent = female ? 'Female' : 'Male';
+}
+
+// ---------------------------------------------------------------- muscles under the skin (Body view)
+// The anatomy fitted inside each body (src/fit.js, baked to models/new/<sex>.fit.bin). It is a group of its own
+// in the scene: not part of `root`, `records` or the picking of the Muscles view, and not a child of the body
+// (whose picking draws the body with its children). It is loaded when the skin is first faded.
+const fits = {}; // sex -> promise of the group (null if it could not be made)
+let skinAlpha = 1;
+function makeFitted(which, buf, b) {
+  const base = fitBase(), mats = {}, pieces = [];
+  records.forEach((r, m) => {
+    if (r.structure.system !== 'muscular') return;
+    const material = (mats[r.kind] ||= withBodyIdle(new THREE.MeshStandardMaterial({ color: LOOKS.color[r.kind][0], roughness: 0.5, metalness: 0 }), b.uniforms));
+    pieces.push({ name: r.mesh.name, index: r.male.index, count: r.male.attributes.position.count, mirrored: base[m].determinant() < 0, material, data: { rec: r } });
+  });
+  const g = buildFitted(decodeFit(buf), pieces);
+  g.name = `fit-${which}`;
+  g.visible = false;
+  scene.add(g);
+  return g;
+}
+async function loadFitted(which) {
+  const [buf, b] = await Promise.all([
+    fetch(`/models/new/${which}.fit.bin`).then((r) => { if (!r.ok) throw new Error(`no fitted anatomy for the ${which} body`); return r.arrayBuffer(); }),
+    bodies[which],
+    (loading ||= loadAll()),
+  ]);
+  return makeFitted(which, buf, b);
+}
+function syncFitted() {
+  const want = view === 'body' && skinAlpha < 1;
+  if (want && !fits[sex] && bodies[sex]) {
+    const which = sex;
+    fits[which] = loadFitted(which).catch((err) => { console.error(err); fits[which] = null; return null; });
+  }
+  for (const k in fits) fits[k]?.then((g) => { if (g) g.visible = view === 'body' && k === sex && skinAlpha < 1; });
+  return fits[sex] || Promise.resolve(null);
+}
+/** Fades the skin of the body (0: gone, 1: solid) so the muscles under it show. Resolves when they are there. */
+function skinOpacity(v) {
+  skinAlpha = THREE.MathUtils.clamp(+v || 0, 0, 1);
+  for (const k in bodies) bodies[k]?.then((b) => b.fade(skinAlpha), () => {});
+  return syncFitted().then(() => skinAlpha);
 }
 
 // ---------------------------------------------------------------- what is drawn
@@ -867,6 +919,7 @@ async function showView() {
       if (!bodies[sex]) { wait(`Loading the ${sex} body…`); $('load-pct').textContent = ''; }
       body = await (bodies[sex] ||= loadBody(sex, bodyLoader));
       if (!body.mesh.parent) scene.add(body.mesh);
+      body.fade(skinAlpha);
     } else {
       if (!loaded) wait(`Loading ${sex} anatomy…`);
       await (loading ||= loadAll());
@@ -886,6 +939,7 @@ async function showView() {
   }
   root.visible = view === 'muscles';
   for (const k in bodies) bodies[k]?.then((b) => { b.mesh.visible = view === 'body' && k === sex; }, () => {});
+  syncFitted();
   document.body.dataset.view = view;
   for (const b of $('view-seg').children) b.classList.toggle('on', b.dataset.view === view);
   $('sex-label').textContent = sex === 'female' ? 'Female' : 'Male';
@@ -945,6 +999,7 @@ function frame() {
   const calm = dragging || performance.now() - lastPointer < 2500;
   const want = calm ? 0 : selected || selGroup ? 0.35 : 1;
   idle.uIdle.value += (want - idle.uIdle.value) * Math.min(1, dt * (want < idle.uIdle.value ? 7 : 1.2));
+  if (dev.hold) { idle.uTime.value = dev.hold.time; idle.uIdle.value = dev.hold.idle; } // a fixed moment of the idle motion (checks)
   bodyUniforms.uTime.value = idle.uTime.value;
   bodyUniforms.uIdle.value = idle.uIdle.value;
   if (tween.active) {
@@ -971,8 +1026,16 @@ function frame() {
 renderer.setAnimationLoop(frame);
 
 // handy while developing and for automated checks
-window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween,
-  scene, camera, renderer, controls, structures, records, select, selectGroup, setView, openExercise, idle, demoState,
+const dev = (window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween, skinOpacity, hold: null, fits,
+  /** Shows a fit that is not baked yet (an ArrayBuffer in the file's format) in place of the file's. */
+  async setFitted(which, buf) {
+    const old = await fits[which];
+    if (old) { old.traverse((o) => o.isMesh && o.geometry.dispose()); old.removeFromParent(); }
+    await (loading ||= loadAll());
+    fits[which] = Promise.resolve(makeFitted(which, buf, await bodies[which]));
+    return syncFitted();
+  },
+  scene, camera, renderer, controls, structures, records, fitBase, select, selectGroup, setView, openExercise, idle, demoState,
   get sex() { return sex; }, get selected() { return selected; }, get view() { return view; }, get group() { return selGroup; },
   get exercises() { return exercises; }, get exercise() { return exercise; }, get ready() { return ready; }, get body() { return body; },
-};
+});

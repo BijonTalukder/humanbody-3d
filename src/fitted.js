@@ -1,0 +1,50 @@
+// The anatomy as it is fitted inside a skin body (made by src/fit.js, baked to models/new/<sex>.fit.bin):
+// reads the file and builds one mesh per muscle piece, in the order and with the names of the model.
+import * as THREE from 'three';
+
+const MAGIC = 0x31463348; // 'H3F1'
+
+/** { meshes, verts, origin, size, counts, pos (Uint16), arm (Uint8) } of a baked file. */
+export function decodeFit(buf) {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== MAGIC) throw new Error('not a fit file');
+  const meshes = dv.getUint32(4, true), verts = dv.getUint32(8, true), head = 28 + meshes * 4;
+  if (buf.byteLength !== head + verts * 8) throw new Error('fit file is cut short');
+  return {
+    meshes, verts,
+    origin: [dv.getFloat32(12, true), dv.getFloat32(16, true), dv.getFloat32(20, true)], size: dv.getFloat32(24, true),
+    counts: new Uint32Array(buf, 28, meshes), pos: new Uint16Array(buf, head, verts * 3), arm: new Uint8Array(buf, head + verts * 6, verts * 2),
+  };
+}
+
+/**
+ * The fitted pieces as a group.
+ *   pieces: [{ name, index, count, mirrored, material, data }] in the order of the file
+ * A piece's positions stay as they are in the file (16 bit); its matrix puts them in the world. Pieces whose
+ * mesh in the model mirrors were written mirrored and are mirrored back here, which keeps their triangles
+ * facing outwards.
+ */
+export function buildFitted(fit, pieces) {
+  if (fit.meshes !== pieces.length) throw new Error(`the fit has ${fit.meshes} pieces, the model ${pieces.length}`);
+  const group = new THREE.Group();
+  const [x0, y0, z0] = fit.origin, s = fit.size;
+  const plain = new THREE.Matrix4().set(s, 0, 0, x0, 0, s, 0, y0, 0, 0, s, z0, 0, 0, 0, 1);
+  const flip = new THREE.Matrix4().set(-s, 0, 0, x0 + s, 0, s, 0, y0, 0, 0, s, z0, 0, 0, 0, 1);
+  let at = 0;
+  pieces.forEach((p, m) => {
+    const n = fit.counts[m];
+    if (n !== p.count) throw new Error(`piece ${m} (${p.name}) has ${p.count} vertices, the fit ${n}`);
+    const geo = new THREE.BufferGeometry();
+    geo.setIndex(p.index);
+    geo.setAttribute('position', new THREE.BufferAttribute(fit.pos.subarray(at * 3, (at + n) * 3), 3, true));
+    geo.setAttribute('aArm', new THREE.BufferAttribute(fit.arm.subarray(at * 2, (at + n) * 2), 2, true));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, p.material);
+    mesh.name = p.name; mesh.userData = p.data || {};
+    mesh.matrixAutoUpdate = false; mesh.matrix.copy(p.mirrored ? flip : plain);
+    mesh.frustumCulled = false; // it moves on the GPU
+    group.add(mesh);
+    at += n;
+  });
+  return group;
+}
