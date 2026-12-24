@@ -13,15 +13,16 @@ export const bodyUniforms = {
   uW: { value: new Float32Array(N) }, // how strongly each group is lit, 0..1
   uHi: { value: new THREE.Color(0xff5a1f) },
   uCloth: { value: new THREE.Color(0x1d1f25) }, // gym wear
+  uBand: { value: new THREE.Color(0x34373f) }, uStripe: { value: new THREE.Color(0xb9bcc4) }, // its waistband and side stripe
   uCav: { value: 1 }, // how strongly the grooves between the muscles are drawn
   uPart: { value: new THREE.Vector3(0, -1, 2) }, // one part of a group picked out: group index (0: none), from, to (of aPart)
 };
 
 const GLSL = /* glsl */ `
-attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart;
+attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear;
 uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart;
 uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck;
-varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn;
+varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn;
 vec3 rotX(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(d.x, k * d.y - s * d.z, s * d.y + k * d.z); }
 vec3 rotZ(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(k * d.x - s * d.y, s * d.x + k * d.y, d.z); }
 vec3 bodyIdle(vec3 p) {
@@ -67,15 +68,23 @@ function landmarkUniforms(L) {
 const drawnMaterials = [];
 const partGeos = []; // the sculpts loaded so far (lightPart)
 let partShown = 0; // the group whose measure is in aPart
-const tone = { color: 0x8a8d92, roughness: 0.42 };
+const tone = { color: 0x8a8d92, roughness: 0.42, own: false };
 /** The colour of the body surface (grey clay, bronze, skin): applies to both sculpts. */
-export function setBodyTone(color, roughness) {
-  tone.color = color; tone.roughness = roughness;
-  for (const m of drawnMaterials) { m.color.set(color); m.roughness = roughness; }
+export function setBodyTone(color, roughness, own = false) {
+  tone.color = color; tone.roughness = roughness; tone.own = own;
+  for (const m of drawnMaterials) paint(m);
+}
+// own: the figure's own skin (the tone its head's texture runs into at the neck) rather than one colour for all
+function paint(m) {
+  const skin = tone.own && m.userData.skin;
+  if (m.userData.head) m.userData.tint.value.set(tone.color).convertSRGBToLinear(), (m.userData.tintOn.value = skin ? 0 : 1);
+  else { if (skin) m.color.copy(skin); else m.color.set(tone.color); }
+  m.roughness = skin ? 0.62 : tone.roughness;
 }
 function material(own, source) {
   const m = new THREE.MeshStandardMaterial({ color: tone.color, roughness: tone.roughness, metalness: 0 });
-  drawnMaterials.push(m);
+  if (own.skin) m.userData.skin = own.skin;
+  drawnMaterials.push(m); paint(m);
   if (source?.normalMap) {
     m.normalMap = source.normalMap;
     m.normalScale.copy(source.normalScale || new THREE.Vector2(1, 1)).multiplyScalar(1.15);
@@ -89,7 +98,7 @@ function material(own, source) {
         `vFa = aFa; vFb = aFb;
          vWa = aFa * vec4(uW[int(aGa.x + 0.5)], uW[int(aGa.y + 0.5)], uW[int(aGa.z + 0.5)], uW[int(aGa.w + 0.5)]);
          vWb = aFb * vec4(uW[int(aGb.x + 0.5)], uW[int(aGb.y + 0.5)], uW[int(aGb.z + 0.5)], uW[int(aGb.w + 0.5)]);
-         vCav = aCav; vCloth = aCloth; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
+         vCav = aCav; vCloth = aCloth; vWear = aWear; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
          vec4 mvPosition = vec4( transformed, 1.0 );
          vec4 idleWorld = modelMatrix * mvPosition;
          idleWorld.xyz = bodyIdle( idleWorld.xyz );
@@ -97,7 +106,7 @@ function material(own, source) {
          gl_Position = projectionMatrix * mvPosition;`,
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform float uCav; uniform vec3 uPart; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform vec3 uBand; uniform vec3 uStripe; varying vec2 vWear; uniform float uCav; uniform vec3 uPart; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;')
       // Every group has one of eight channels, no two neighbours the same. A channel holds how much of its group
       // is here: 1 inside, falling to 0 across the border. The strongest channel is the group of this pixel,
       // which gives a flat fill with a sharp edge, and where the two strongest are level the border is drawn:
@@ -105,7 +114,8 @@ function material(own, source) {
       .replace('#include <color_fragment>', `#include <color_fragment>
   float hCw = fwidth(vCloth) + 0.0001;
   hCloth = smoothstep(0.5 - hCw, 0.5 + hCw, vCloth); // gym wear: a dark matte cloth; a lit muscle is coloured over it
-  diffuseColor.rgb = mix(diffuseColor.rgb, uCloth, hCloth);
+  vec2 hTw = fwidth(vWear) + 0.0001, hTr = smoothstep(0.5 - hTw, 0.5 + hTw, vWear); // x: waistband, y: side stripe
+  diffuseColor.rgb = mix(diffuseColor.rgb, mix(mix(uCloth, uBand, hTr.x), uStripe, hTr.y), hCloth);
   float hF[8] = float[8](vFa.x, vFa.y, vFa.z, vFa.w, vFb.x, vFb.y, vFb.z, vFb.w);
   float hW[8] = float[8](vWa.x, vWa.y, vWa.z, vWa.w, vWb.x, vWb.y, vWb.z, vWb.w);
   int hI = 0, hJ = 0; float hA = -1.0, hB = -1.0;
@@ -140,6 +150,45 @@ function material(own, source) {
   return m;
 }
 
+// The head and what sits on it (hair, brows, lashes, eyes) come as meshes of their own. They move with the body's
+// idle motion (same function, no arm weights) and are never lit as a muscle.
+const HEAD_GLSL = GLSL.replace(/attribute float aGroup;[^\n]*\n/, 'const vec2 aArm = vec2(0.0);\n').replace(/varying float vCav;[^\n]*\n/, '');
+function withIdle(m, own) {
+  const before = m.onBeforeCompile;
+  m.onBeforeCompile = (shader, r) => {
+    before?.(shader, r);
+    Object.assign(shader.uniforms, { uTime: bodyUniforms.uTime, uIdle: bodyUniforms.uIdle }, own);
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${HEAD_GLSL}`).replace('#include <project_vertex>',
+      `vec4 mvPosition = vec4( transformed, 1.0 );
+       vec4 idleWorld = modelMatrix * mvPosition;
+       idleWorld.xyz = bodyIdle( idleWorld.xyz );
+       mvPosition = viewMatrix * idleWorld;
+       gl_Position = projectionMatrix * mvPosition;`);
+  };
+  return m;
+}
+function dressHead(o, own, skin) {
+  const g = o.geometry, m = o.material;
+  o.frustumCulled = false; m.metalness = 0; if (m.clearcoat !== undefined) m.clearcoat = 0;
+  if (g.attributes._blend) { // the head's skin: its texture runs into the body's tone down the neck
+    m.transparent = false; m.alphaTest = 0; m.depthWrite = true; m.roughness = 0.62;
+    m.userData.head = true; m.userData.skin = skin; m.userData.tint = { value: new THREE.Color() }; m.userData.tintOn = { value: 0 };
+    m.onBeforeCompile = (s) => {
+      s.uniforms.uTone = { value: skin }; s.uniforms.uTint = m.userData.tint; s.uniforms.uTintOn = m.userData.tintOn;
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float _blend; varying float vBlend;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlend = _blend;');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uTone; uniform vec3 uTint; uniform float uTintOn; varying float vBlend;')
+        .replace('#include <map_fragment>', `#include <map_fragment>
+  diffuseColor.rgb = mix(diffuseColor.rgb, uTone, vBlend); diffuseColor.a = 1.0;
+  // one colour for the whole figure (grey, bronze): the face keeps its light and dark, not its colours
+  diffuseColor.rgb = mix(diffuseColor.rgb, uTint * (0.55 + 0.9 * dot(diffuseColor.rgb, vec3(0.3, 0.5, 0.2)) / max(dot(uTone, vec3(0.3, 0.5, 0.2)), 0.01)), uTintOn);`);
+    };
+    drawnMaterials.push(m); paint(m);
+  } else if (/low-poly|high-poly/.test(m.name)) { m.transparent = false; m.alphaTest = 0; m.depthWrite = true; m.roughness = 0.25; m.side = THREE.DoubleSide; }
+  else if (/eyebrow|eyelash/.test(m.name)) { m.transparent = true; m.alphaTest = 0.02; m.depthWrite = false; m.roughness = 0.7; m.side = THREE.DoubleSide; o.renderOrder = 2; }
+  else { m.transparent = false; m.alphaTest = 0.5; m.alphaToCoverage = true; m.depthWrite = true; m.roughness = 0.6; m.side = THREE.DoubleSide; }
+  withIdle(m, own);
+}
+
 // Picking: the figure moves on the GPU, so what is under the pointer is asked of the GPU as well. One
 // pixel is drawn with the same motion, its colour being the group and the side of the body.
 function pickMaterial(own) {
@@ -148,7 +197,7 @@ function pickMaterial(own) {
     vertexShader: `${GLSL}
       flat varying vec2 vId;
       void main() {
-        vCav = aCav; vCloth = 0.0;
+        vCav = aCav; vCloth = 0.0; vWear = vec2(0.0);
         vId = vec2(aGroup, position.x < 0.0 ? 0.0 : 1.0);
         vec4 world = modelMatrix * vec4(position, 1.0);
         world.xyz = bodyIdle(world.xyz);
@@ -356,16 +405,19 @@ export async function loadBody(sex, loader) {
     fetch(B.groups.replace('.groups.', '.relief.')).then((r) => (r.ok ? r.arrayBuffer() : null), () => null),
     fetch(B.groups.replace('.groups.', '.soft.')).then((r) => (r.ok ? r.arrayBuffer() : null), () => null),
   ]);
-  let src;
-  gltf.scene.traverse((o) => { if (o.isMesh) src = o; });
-  src.updateMatrixWorld(true);
+  let src; const extras = [];
+  gltf.scene.updateMatrixWorld(true);
+  gltf.scene.traverse((o) => { if (!o.isMesh) return; if (!src || o.geometry.attributes._cloth) { if (src) extras.push(src); src = o; } else extras.push(o); });
+  const side = B.fresh ? await fetch(B.file.replace('.glb', '.json')).then((r) => r.json()) : null;
   const geo = src.geometry;
   // same placing as the tool that made the group map: its height, feet on the floor, centred
   geo.applyMatrix4(src.matrixWorld);
   geo.computeBoundingBox();
-  const bb = geo.boundingBox, k = B.height / (bb.max.y - bb.min.y);
-  geo.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
-  geo.scale(k, k, k);
+  if (!B.fresh) { // the new figures come in this frame already (blender/export.py); their body has no head to measure by
+    const bb = geo.boundingBox, k = B.height / (bb.max.y - bb.min.y);
+    geo.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
+    geo.scale(k, k, k);
+  }
   if (!geo.attributes.normal) geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
@@ -603,8 +655,11 @@ export async function loadBody(sex, loader) {
   geo.userData.ids = ids; // labels before the borders are softened (debug views)
   geo.setAttribute('aArm', new THREE.BufferAttribute(arm, 2));
   // gym wear: 1 inside, 0 outside, passing 0.5 on the hem (a few millimetres wide, so the hem is a clean line)
-  const cloth = new Float32Array(pos.count), W = B.cloth;
-  if (W) {
+  const cloth = new Float32Array(pos.count), W = B.cloth, wear = new Float32Array(pos.count * 2);
+  if (geo.attributes._cloth) { // drawn in Blender, from the rest pose: the wear, its waistband and its side stripe
+    cloth.set(geo.attributes._cloth.array);
+    for (let i = 0; i < pos.count; i++) { wear[i * 2] = geo.attributes._band?.array[i] || 0; wear[i * 2 + 1] = geo.attributes._stripe?.array[i] || 0; }
+  } else if (W) {
     const band = (y, lo, hi) => Math.min(y - lo, hi - y) / 0.008 + 0.5;
     for (let i = 0; i < pos.count; i++) {
       p.fromBufferAttribute(pos, i);
@@ -615,15 +670,24 @@ export async function loadBody(sex, loader) {
     }
   }
   geo.setAttribute('aCloth', new THREE.BufferAttribute(cloth, 1));
+  geo.setAttribute('aWear', new THREE.BufferAttribute(wear, 2));
   geo.setAttribute('aCav', new THREE.BufferAttribute(cav, 1));
 
   const own = landmarkUniforms(L);
+  if (side) own.skin = new THREE.Color().setRGB(...side.tone);
   const drawn = material(own, src.material), picking = pickMaterial(own);
   const mesh = new THREE.Mesh(geo, drawn);
   mesh.frustumCulled = false;
   mesh.name = `body-${sex}`;
+  const head = new THREE.Group(); head.name = 'head';
+  for (const o of extras) {
+    o.geometry.applyMatrix4(o.matrixWorld);
+    const part = new THREE.Mesh(o.geometry, o.material); part.name = o.name; part.renderOrder = o.renderOrder;
+    dressHead(part, own, own.skin); head.add(part);
+  }
+  mesh.add(head);
   return {
-    mesh,
+    mesh, head, skin: own.skin || null,
     height: B.height,
     /** The group at a point of the canvas (CSS pixels from its top left, of w x h): { id, side } or null. */
     pick(renderer, camera, x, y, w, h) {
@@ -632,13 +696,13 @@ export async function loadBody(sex, loader) {
       pickCamera.setViewOffset(w, h, (v ? v.offsetX : 0) + x, (v ? v.offsetY : 0) + y, 1, 1);
       const target = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
       renderer.getClearColor(clear);
-      mesh.material = picking;
+      mesh.material = picking; head.visible = false;
       renderer.setRenderTarget(pickTarget);
       renderer.setClearColor(0x000000, 0);
       renderer.clear();
       renderer.render(mesh, pickCamera);
       renderer.readRenderTargetPixels(pickTarget, 0, 0, 1, 1, pixel);
-      mesh.material = drawn;
+      mesh.material = drawn; head.visible = true;
       renderer.setRenderTarget(target);
       renderer.setClearColor(clear, alpha);
       const g = pixel[3] ? pixel[0] : 0;

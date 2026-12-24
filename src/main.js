@@ -808,10 +808,10 @@ const TONES = [
   { id: 'bronze', label: 'Bronze', color: 0x98826f, roughness: 0.4, hi: 0xff4a1a },
   { id: 'skin', label: 'Skin', color: 0xb98466, roughness: 0.5, hi: 0xf02416 },
 ];
-let toneAt = Math.max(0, TONES.findIndex((t) => t.id === localStorage.getItem('h3d-tone')));
+let toneAt = TONES.findIndex((t) => t.id === (localStorage.getItem('h3d-tone') || 'skin')); if (toneAt < 0) toneAt = 2; // skin by default: the figure has a face now
 function applyTone() {
   const t = TONES[toneAt];
-  setBodyTone(t.color, t.roughness);
+  setBodyTone(t.color, t.roughness, t.id === 'skin');
   bodyUniforms.uHi.value.set(t.hi);
   $('btn-tone').textContent = `Tone: ${t.label}`;
 }
