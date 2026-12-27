@@ -449,9 +449,10 @@ function fittedLook(m) {
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec4 vTint; uniform vec2 uFlex; uniform vec2 uSweep; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint.rgb : uMuscle, uTendon, vTone * 0.55);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * (0.38 * uFlex.x * (1.0 - vTone));\n  float fitRun = (vTint.a - uSweep.x) / 0.085;\n  totalEmissiveRadiance += mix(diffuseColor.rgb, vec3(1.0), 0.15) * (uSweep.y * exp(-fitRun * fitRun) * (1.0 - vTone)); /* the light that runs along the muscle */')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * ((0.1 + 0.38 * uFlex.x) * (1.0 - vTone));\n  float fitRun = (vTint.a - uSweep.x) / 0.085;\n  totalEmissiveRadiance += mix(diffuseColor.rgb, vec3(1.0), 0.15) * (uSweep.y * exp(-fitRun * fitRun) * (1.0 - vTone)); /* the light that runs along the muscle */')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   float fitFace = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+  normal = normalize(mix(normal, normalize(vViewPosition), 0.3)); // a wrap of the light: living tissue, not chipped stone
   diffuseColor.rgb *= mix(uEdge / max(uMuscle, vec3(0.001)), vec3(1.0), smoothstep(0.0, uEdgeWidth, fitFace));`);
   };
   m.customProgramCacheKey = () => 'h3d-fitted';
@@ -550,6 +551,24 @@ function makeShell(b) {
   sh.position.copy(b.mesh.position); sh.quaternion.copy(b.mesh.quaternion); sh.scale.copy(b.mesh.scale);
   return sh;
 }
+/**
+ * The fit crumples the coarse pieces a little, and each facet then catches the light on its own: the normals of a piece
+ * are averaged with those of their neighbours along its edges, so it is shaded as one rounded mass.
+ */
+function softenNormals(geo, passes = 2) {
+  const N = geo.attributes.normal, ix = geo.index;
+  if (!N || !ix) return;
+  const a = N.array, idx = ix.array, acc = new Float32Array(a.length);
+  for (let p = 0; p < passes; p++) {
+    acc.set(a);
+    for (let f = 0; f < idx.length; f += 3) for (let e = 0; e < 3; e++) {
+      const i = idx[f + e] * 3, j = idx[f + ((e + 1) % 3)] * 3;
+      acc[i] += a[j]; acc[i + 1] += a[j + 1]; acc[i + 2] += a[j + 2]; acc[j] += a[i]; acc[j + 1] += a[i + 1]; acc[j + 2] += a[i + 2];
+    }
+    for (let i = 0; i < a.length; i += 3) { const l = Math.hypot(acc[i], acc[i + 1], acc[i + 2]) || 1; a[i] = acc[i] / l; a[i + 1] = acc[i + 1] / l; a[i + 2] = acc[i + 2] / l; }
+  }
+  N.needsUpdate = true;
+}
 function showInside(w = litNow) {
   litNow = w;
   if (fitDebug) return;
@@ -561,8 +580,9 @@ function showInside(w = litNow) {
     if (!g.visible) continue;
     for (const m of g.children) {
       const r = m.userData.rec;
-      if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part));
+      if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part) || (/^Linea alba/i.test(r.structure.title) ? 'abs' : null)); // (the white line between the two columns of the abs: without it there is a slit)
       m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1 && !rowFor(m)?.hide;
+      if (m.visible && !m.userData.soft) { m.userData.soft = true; softenNormals(m.geometry); }
       if (m.visible) { const rid = rowId(m), own = muscleTints.get(rid), c = own || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36);
         // (a piece of a group shown by its muscles that has no dot: flesh, hardly tinted, so the named ones stand out)
         paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : 0x8a4a3e /* a tendon: muted flesh, so that with its pale tone it is not a white lump beside the bellies */).lerp(c, r.kind !== 'muscle' ? 0.15 : own || !muscleTints.size || partsShown ? (selMuscle && rid === selMuscle.title ? 0.84 : 0.74) : 0.25));
