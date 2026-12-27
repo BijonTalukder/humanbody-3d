@@ -672,6 +672,31 @@ function currentGroup() {
   if (!selected || selected.system !== 'muscular') return null;
   return groupOf(selected.title, selectedPart || [...selected.parts][0]);
 }
+// The gym's parts of a group, and the muscle (or the head or fibres of it) each part is: shown when a part is picked.
+const PART_ANATOMY = {
+  chest: {
+    upper: ['Pectoralis major · clavicular head', 'The fibres that run down from the collar bone. They lift the arm forward and up, so presses and flyes on an incline work them most.'],
+    mid: ['Pectoralis major · sternocostal head, middle fibres', 'The fibres that run straight across from the breastbone. They bring the arm across the body: flat presses, push-ups and flyes.'],
+    lower: ['Pectoralis major · sternocostal head, lower fibres', 'The fibres that run upward from the lower ribs. They pull the arm down and in: dips, decline presses and high-to-low cable flyes.'],
+  },
+  shoulders: {
+    front: ['Deltoid · front (clavicular) part', 'Lifts the arm forward. Every press already works it.'],
+    side: ['Deltoid · middle (acromial) part', 'Lifts the arm out to the side; it gives the shoulder its width. Lateral raises.'],
+    rear: ['Deltoid · rear (spinal) part', 'Pulls the arm back. Reverse flyes and face pulls; the part most often left behind.'],
+  },
+  biceps: {
+    long: ['Biceps brachii · long head', 'The outer head, which makes the peak. Worked most with the elbows behind the body: incline curls.'],
+    short: ['Biceps brachii · short head', 'The inner head, which gives the arm its thickness. Worked most with the elbows in front: preacher and concentration curls.'],
+  },
+  triceps: {
+    long: ['Triceps brachii · long head', 'The head on the inner back of the arm; it also crosses the shoulder, so it works most with the arms overhead.'],
+    lateral: ['Triceps brachii · lateral head (the medial head lies under it)', 'The outer head, the "horseshoe". Push-downs, dips and close-grip presses.'],
+  },
+  abs: {
+    upper: ['Rectus abdominis · upper segments', 'One muscle from ribs to pelvis. Curling the ribs towards the hips (crunches) is felt most in its upper part.'],
+    lower: ['Rectus abdominis · lower segments', 'The same muscle. Curling the hips towards the ribs (leg and knee raises) is felt most in its lower part.'],
+  },
+};
 function renderPanel() {
   const s = selected, has = view === 'body' ? !!selGroup : !!s;
   document.body.classList.toggle('has-panel', has);
@@ -682,6 +707,18 @@ function renderPanel() {
   if (view === 'body') {
     // one muscle of the group picked out by a second tap: its own name and what it does; the group is one tap back
     const m = selMuscle, info = m && muscleOf(m.title, m.part), name = m && (info?.name || (m.part && m.part !== m.title ? shortPart(m.part) : m.title));
+    const part = !m && selPart ? g.parts?.find((q) => q.id === selPart) : null, anat = part && PART_ANATOMY[g.id]?.[part.id];
+    if (part) {
+      // a part of the group, as the gym names it: its title, and under it the muscle that it is
+      const title = /\(|head/i.test(part.label) ? part.label : `${part.label} ${g.label.toLowerCase()}`;
+      $('p-kind').textContent = `Part of ${g.label.toLowerCase()}`;
+      $('p-title').textContent = title;
+      $('p-sub').textContent = anat ? `Muscle: ${anat[0]}` : g.muscles;
+      $('p-about').textContent = anat ? anat[1] : g.about;
+      $('p-parts').innerHTML = `<button class="chip" data-part-back="1">‹ All of ${esc(g.label.toLowerCase())}</button>`;
+      $('p-desc').innerHTML = '';
+      $('pin').lastElementChild.textContent = title;
+    } else {
     $('p-kind').textContent = m ? `Muscle · ${g.label}` : 'Muscle group';
     $('p-title').textContent = m ? name : g.label;
     $('p-sub').textContent = m ? [name !== m.title && m.title, m.side && `${m.side} side`].filter(Boolean).join(' · ') : g.muscles;
@@ -689,6 +726,7 @@ function renderPanel() {
     $('p-parts').innerHTML = m ? `<button class="chip" data-group-back="1">‹ All of ${esc(g.label.toLowerCase())}</button>` : '';
     $('p-desc').innerHTML = '';
     $('pin').lastElementChild.textContent = m ? name : g.label;
+    }
   } else {
     $('p-kind').textContent = [KINDS[s.kind].label, s.side && `${s.side} side`, g && g.label].filter(Boolean).join(' · ');
     $('p-title').textContent = s.title;
@@ -1150,6 +1188,7 @@ $('view-seg').onclick = (e) => { const b = e.target.closest('button'); if (b) se
 $('p-parts').onclick = (e) => {
   const b = e.target.closest('.chip');
   if (b?.dataset.groupBack) return selectMuscle(null);
+  if (b?.dataset.partBack) { selPart = null; listLimit = 30; renderPanel(); relight(); return; }
   if (b && selected) select(selected, b.dataset.part || null);
 };
 $('btn-isolate').onclick = () => { isolated = !isolated; renderPanel(); refresh(); };
