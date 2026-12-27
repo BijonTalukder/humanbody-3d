@@ -428,9 +428,9 @@ let skinAlpha = 1;
 // plate rather than raw red, with tendons and sheets of fascia in a pinkish beige of the same family. The model
 // has no textures: the fibres are sculpted, and it is the shading that shows them.
 const FIT_LOOK = {
-  muscle: 0xaa6858, tendon: 0xcfa594, roughness: 0.68,
+  muscle: 0xaa6858, tendon: 0xc08f7c, roughness: 0.6, // (tendon: pale flesh, not bone-white - white ends beside coloured bellies read as broken pieces)
   edge: 0x6a2c24, edgeWidth: 0.8, // form: a surface that turns away from the eye goes towards `edge` (as a colour it is multiplied by)
-  glow: 0x2a0f0a, // a floor under the shadows: flesh is never black
+  glow: 0x3a1610, // a floor under the shadows: flesh is never black
 };
 const fitLook = {
   uMuscle: { value: new THREE.Color(FIT_LOOK.muscle) }, uTendon: { value: new THREE.Color(FIT_LOOK.tendon) },
@@ -448,7 +448,7 @@ function fittedLook(m) {
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; uniform vec2 uFlex; varying float vUnder; varying float vTone; varying vec4 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\ntransformed += normalize(objectNormal) * (uFlex.x * uFlex.y * (1.0 - aTone));');
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec4 vTint; uniform vec2 uFlex; uniform vec2 uSweep; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint.rgb : uMuscle, uTendon, vTone);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint.rgb : uMuscle, uTendon, vTone * 0.55);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * (0.38 * uFlex.x * (1.0 - vTone));\n  float fitRun = (vTint.a - uSweep.x) / 0.085;\n  totalEmissiveRadiance += mix(diffuseColor.rgb, vec3(1.0), 0.15) * (uSweep.y * exp(-fitRun * fitRun) * (1.0 - vTone)); /* the light that runs along the muscle */')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   float fitFace = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
@@ -471,7 +471,7 @@ function makeFitted(which, buf, b) {
   g.userData.material = material;
   // the same look drawn over whatever is before it: for a muscle of the lit group that lies under another of them
   // (rhomboid under trapezius), which would otherwise be named and never seen
-  g.userData.through = withBodyIdle(fittedLook(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: FIT_LOOK.roughness, metalness: 0, emissive: FIT_LOOK.glow, depthTest: false, depthWrite: false })), b.uniforms);
+  g.userData.through = withBodyIdle(fittedLook(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: FIT_LOOK.roughness, metalness: 0, emissive: FIT_LOOK.glow, depthTest: false, depthWrite: false, transparent: true, opacity: 0.62 })), b.uniforms); // (not solid: it lies under what it is drawn through)
 
   g.visible = false;
   scene.add(g);
@@ -499,8 +499,8 @@ const coveredOf = new Map();
 let throughTitles = new Set(); // muscles of the lit group that lie under another of them: drawn through it
 function tintsFor(id, titles) {
   const base = new THREE.Color(GROUP_COLOUR[id] || 0xff5a36).getHSL({}), out = new Map();
-  const steps = [[0, 0], [0.078, 0.12], [-0.078, -0.1], [0.156, 0.2]]; // hue, lightness: far enough apart to be told from one another under the skin
-  titles.forEach((t, i) => { const [h, l] = steps[i % steps.length]; out.set(t, new THREE.Color().setHSL((base.h + h + 1) % 1, Math.max(base.s, 0.6), THREE.MathUtils.clamp(base.l + l, 0.4, 0.78))); });
+  const steps = [[0, 0], [0.055, 0.06], [-0.055, -0.07], [0.1, 0.1]]; // hue, lightness: far enough apart to be told from one another under the skin
+  titles.forEach((t, i) => { const [h, l] = steps[i % steps.length]; out.set(t, new THREE.Color().setHSL((base.h + h + 1) % 1, Math.min(Math.max(base.s, 0.6), 0.75), THREE.MathUtils.clamp(base.l + l, 0.38, 0.66))); });
   return out;
 }
 const pieceGroup = new Map(), tmpTint = new THREE.Color(), tmpTint2 = new THREE.Color();
@@ -529,6 +529,27 @@ function paintPiece(m, c) {
   for (let i = 0, d = a.array; i < d.length; i += 4) { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
   a.needsUpdate = true;
 }
+/**
+ * Flesh behind the pieces: the body itself drawn once more in the colour of flesh, a little inside the skin and - in
+ * the depth test only - three centimetres further from the eye, so that every piece near the surface is before it and
+ * wherever no piece is (between two muscles, where a group has none) one looks at flesh and not into an empty body.
+ */
+const shells = {};
+function makeShell(b) {
+  const m = withBodyIdle(new THREE.MeshStandardMaterial({ color: 0x6e3a30, roughness: 0.82, metalness: 0, emissive: 0x2a100b }), b.uniforms);
+  const idle = m.onBeforeCompile;
+  m.onBeforeCompile = (shader, r) => {
+    idle(shader, r);
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed -= normalize(objectNormal) * 0.003;')
+      .replace('gl_Position = projectionMatrix * mvPosition;', 'gl_Position = projectionMatrix * mvPosition;\n       vec4 shDeep = projectionMatrix * (mvPosition + vec4(0.0, 0.0, -0.03, 0.0)); gl_Position.z = shDeep.z / shDeep.w * gl_Position.w;');
+  };
+  m.customProgramCacheKey = () => 'h3d-shell';
+  const sh = new THREE.Mesh(b.mesh.geometry, m);
+  sh.name = 'flesh'; sh.frustumCulled = false; sh.renderOrder = 0.1; sh.raycast = () => {};
+  b.mesh.parent.add(sh);
+  sh.position.copy(b.mesh.position); sh.quaternion.copy(b.mesh.quaternion); sh.scale.copy(b.mesh.scale);
+  return sh;
+}
 function showInside(w = litNow) {
   litNow = w;
   if (fitDebug) return;
@@ -544,15 +565,18 @@ function showInside(w = litNow) {
       m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1 && !rowFor(m)?.hide;
       if (m.visible) { const rid = rowId(m), own = muscleTints.get(rid), c = own || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36);
         // (a piece of a group shown by its muscles that has no dot: flesh, hardly tinted, so the named ones stand out)
-        paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind !== 'muscle' ? 0.25 : own || !muscleTints.size || partsShown ? (selMuscle && rid === selMuscle.title ? 0.95 : 0.7) : 0.08));
-        if (r.kind === 'muscle' && !own && muscleTints.size && !partsShown) paintPiece(m, tmpTint2.multiplyScalar(0.72)); // (and darker: it must not pass for one of the named ones) // nearly the pure colour: the same as its dot, its line and its name
+        paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : 0x8a4a3e /* a tendon: muted flesh, so that with its pale tone it is not a white lump beside the bellies */).lerp(c, r.kind !== 'muscle' ? 0.15 : own || !muscleTints.size || partsShown ? (selMuscle && rid === selMuscle.title ? 0.84 : 0.74) : 0.25));
+        // (over the red of the flesh, so its fibres and form stay; a piece without a name: of the same mass, a step quieter)
+        if (r.kind === 'muscle' && !own && muscleTints.size && !partsShown) paintPiece(m, tmpTint2.multiplyScalar(0.92)); // nearly the pure colour: the same as its dot, its line and its name
         // one muscle picked: the window in the skin stays that of its group, the same as before the tap; the other muscles in it go grey
-        if (selMuscle && rid !== selMuscle.title) paintPiece(m, tmpTint2.set(0x5c6068).multiplyScalar(0.75)); // cool and dark: against warm skin it reads as switched off
+        if (selMuscle && rid !== selMuscle.title && r.kind === 'muscle') { const hsl = tmpTint2.getHSL({}); paintPiece(m, tmpTint2.setHSL(hsl.h, hsl.s * 0.45, hsl.l * 0.66)); } // the others: still flesh, dim and dull (grey would read as dead)
         const thru = throughTitles.has(rid) && !(selMuscle && rid !== selMuscle.title);
         m.material = thru ? g.userData.through : g.userData.material; m.renderOrder = thru ? 0.2 : 0; }
     }
   }
   insideOn = any && !!fitThere[sex];
+  for (const k in shells) shells[k].visible = insideOn && k === sex;
+  if (insideOn && body && !shells[sex]) shells[sex] = makeShell(body);
   if (body && view === 'body') body.fade(1, insideOn);
 }
 function syncFitted() {

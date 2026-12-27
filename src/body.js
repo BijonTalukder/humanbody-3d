@@ -31,7 +31,7 @@ export const bodyUniforms = {
   uMCol: { value: new THREE.Color(MUSCLE_LOOK.muscle) }, uMTendon: { value: new THREE.Color(MUSCLE_LOOK.tendon) },
   uMShade: { value: new THREE.Color(MUSCLE_LOOK.shade) }, uMGlow: { value: new THREE.Color(MUSCLE_LOOK.glow) },
   uMLook: { value: new THREE.Vector4(MUSCLE_LOOK.fibre, MUSCLE_LOOK.bump, MUSCLE_LOOK.rough, MUSCLE_LOOK.groove) },
-  uSee: { value: 0.8 }, // how see-through that window is: enough to see the pieces, with the smooth skin still veiling their roughness
+  uSee: { value: 0.88 }, // how see-through that window is: enough to see the pieces, with the smooth skin still veiling their roughness
   uLitK: { value: 1 }, // 0..1 on all that is lit: it comes and goes gradually (main.js)
   // the parts of a one-muscle group (upper, mid and lower chest), each in a colour: uPT = (first border, second border, on, -) of aPart; uPC the colours, lowest part first
   uPT: { value: new THREE.Vector4(0, 9, 0, 0) }, uPC: { value: [new THREE.Color(), new THREE.Color(), new THREE.Color()] },
@@ -244,7 +244,7 @@ function material(own, source) {
   // goes from the one to the other across the border, softly, so the colour ends in the groove and not on a hard line
   float hWi = clamp(hW[hI] / max(hA, 0.001), 0.0, 1.0), hWj = clamp(hW[hJ] / max(hB, 0.001), 0.0, 1.0);
   // the colour is deepest in the middle of the group and thins out towards its border over a few centimetres
-  const float FEATHER = 0.012;
+  const float FEATHER = 0.03;
   float hDm = hE > 0.00001 ? hD / hE * mPx : 1.0; // metres from the border
   float hT = smoothstep(-hSoft, FEATHER, hDm), hU = smoothstep(-hSoft, FEATHER, -hDm);
   float hWt = hWi;
@@ -266,7 +266,7 @@ function material(own, source) {
   hRim = max(hRim, 0.6 * pOn * (1.0 - smoothstep(0.0, pS, min(abs(vPart - uPart.y), abs(vPart - uPart.z)))));
   // ... and a fine line all round the window in the skin, just inside its border: the outline of what is chosen
   float hBd = hAi > 0.0 && hAj <= 0.0 ? hDm : (hAj > 0.0 && hAi <= 0.0 ? -hDm : -1.0);
-  hRim = max(hRim, uIn * smoothstep(-0.0004, 0.0008, hBd) * (1.0 - smoothstep(0.0022, 0.0036, hBd)));
+  float hLip = uIn * smoothstep(-0.001, 0.0, hBd) * (1.0 - smoothstep(0.0, 0.006, hBd)); // no line round the window (it follows the corners of the mesh and reads as a cut-out): the skin only darkens a little into its lip
   float hParts = uPT.z * pOn;
   if (hParts > 0.5) hCol = mix(mix(uPC[0], uPC[1], smoothstep(uPT.x - pS, uPT.x + pS, vPart)), uPC[2], smoothstep(uPT.y - pS, uPT.y + pS, vPart));
   ${MUSCLE_LIT}
@@ -277,7 +277,8 @@ function material(own, source) {
   hL *= hOpen * uLitK; hRim *= hOpen;
   ${MUSCLE_COLOUR}
   // where there is no muscle paint to show (the wear, the ends of the limbs): the colour laid over what is there
-  diffuseColor.rgb = mix(diffuseColor.rgb, hCol, (0.1 + 0.5 * hParts) * hL * uIn * mCan); // the window: skin like glass, hardly tinted, so each muscle under it keeps its own colour (that of its dot)
+  diffuseColor.rgb = mix(diffuseColor.rgb, hCol, (0.04 + 0.5 * hParts) * hL * uIn * mCan);
+  diffuseColor.rgb *= 1.0 - 0.18 * hLip * uLitK; // the window: skin like glass, hardly tinted, so each muscle under it keeps its own colour (that of its dot)
   hAmt = hL * (1.0 - mCan) * mix(mix(0.86, 0.14, uIn), mix(0.4, 0.8, uIn), hCloth); // (with the window open, skin that has no muscle under it - wrist, ankle - is only touched with the colour, not painted) // on the wear: a light wash of the colour; with the window open the wear is not shown there at all, only a film of the colour (see the alpha)
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol, hAmt);
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
