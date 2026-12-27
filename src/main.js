@@ -1169,15 +1169,20 @@ function stepGather(now) {
   const cx = (gPos.x * 0.5 + 0.5) * window.innerWidth;
   // Outwards, on the side the muscles are on: what is on the left of the body is named to the left of it, never across
   // it. (Kept while the group is chosen, so the name does not jump as the view turns.)
-  if (!gather.side || t < SHOW) gather.side = mx - cx >= 0 ? 1 : -1; // (settled when the lines start: until then the view may still be turning to the group)
-  const side = gather.side;
   // beyond the outline of the body there, not just beyond the dots: the outermost point of the group's own box on the screen
-  let edge = side > 0 ? hi : lo;
   const box = body.boxOf(selGroup, selSide);
-  if (box) for (const bx of [box.min.x, box.max.x]) for (const by of [box.min.y, box.max.y]) for (const bz of [box.min.z, box.max.z]) { gPos.set(bx, by, bz).project(camera); const sx = (gPos.x * 0.5 + 0.5) * window.innerWidth; edge = side > 0 ? Math.max(edge, sx) : Math.min(edge, sx); }
-  // ... but on the screen, and clear of the panel
   const right = window.innerWidth - (document.body.classList.contains('has-panel') && window.innerWidth > 700 ? 380 : 0) - 150, left = 150;
-  let lx = edge + side * 96; lx = Math.min(right, Math.max(left, lx));
+  const nameAt = (sd) => {
+    let edge = sd > 0 ? hi : lo;
+    if (box) for (const bx of [box.min.x, box.max.x]) for (const by of [box.min.y, box.max.y]) for (const bz of [box.min.z, box.max.z]) { gPos.set(bx, by, bz).project(camera); const sx = (gPos.x * 0.5 + 0.5) * window.innerWidth; edge = sd > 0 ? Math.max(edge, sx) : Math.min(edge, sx); }
+    return Math.min(right, Math.max(left, edge + sd * 96)); // ... but on the screen, and clear of the panel
+  };
+  const roomy = (sd) => { const jx = nameAt(sd) - sd * 44; return sd > 0 ? jx >= hi + 30 : jx <= lo - 30; };
+  // the side the muscles are on; if there is no room beside the body there (the panel takes it), the other side,
+  // so the name stands beside the group and not above it on the next one (the abs were named on the chest)
+  if (!gather.side || t < SHOW) { const pref = mx - cx >= 0 ? 1 : -1; gather.side = roomy(pref) || !roomy(-pref) ? pref : -pref; } // (settled when the lines start: until then the view may still be turning to the group)
+  const side = gather.side;
+  let lx = nameAt(side);
   let jx = lx - side * 44, jy = my, ly = my;
   // Zoomed in, there may be no room beside the muscles: the meeting point would fall among the dots and the lines
   // run back across them. Then the lines go up instead (down, if there is no room above), and the name sits there.
