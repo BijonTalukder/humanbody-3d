@@ -1696,12 +1696,12 @@ function stepWarmup(dt) {
   // checks hold the figure still (dev.hold), at rest unless they name a moment of the warm-up (hold.warm, seconds)
   if (dev.hold) warm.k = dev.hold.warm === undefined ? 0 : 1;
   // the loop: the warm-up, then the hands on the hips for a few seconds (checks: hold.warm, hold.pose 0..1)
-  const L = BODIES[sex].landmarks, at = loopAt(dev.hold?.warm ?? warm.t);
+  const L = BODIES[sex].landmarks, at = loopAt(dev.hold?.warm ?? warm.t, !!L.hips); // (a body without the pose: the warm-up alone)
   const w = warmupAt(at.warm, L, bodyUniforms.uGird.value);
   bodyUniforms.uGird.value.multiplyScalar(warm.k);
   bodyUniforms.uWarm.value.set(warm.k, w.breath, w.tilt * warm.k);
   const k = (dev.hold?.pose ?? at.pose) * warm.k, P = (poses[sex] ||= L.hips ? vPose(L, L.hips) : null);
-  if (!P) return;
+  if (!P) { bodyUniforms.uPW.value.w = 0; return; }
   bodyUniforms.uPA.value.set(P.A[0], P.A[1], P.A[2], P.A[3] * k);
   bodyUniforms.uPF.value.set(P.F[0], P.F[1], P.F[2], P.F[3] * k);
   bodyUniforms.uPH.value.set(P.H[0], P.H[1], P.H[2], P.H[3] * k);

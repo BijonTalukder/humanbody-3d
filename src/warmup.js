@@ -89,7 +89,8 @@ export function vPose(L, { wrist, pole = [1, 0, -0.35], hand = [-0.2, -0.85, 0.5
 
 /** How far into the pose, 0..1, at `seconds` into the loop of warm-up then pose; and the time of the warm-up then. */
 export const POSE_SECONDS = 6.5;
-export function loopAt(seconds) {
+export function loopAt(seconds, pose = true) {
+  if (!pose) return { warm: ((seconds % WARMUP_SECONDS) + WARMUP_SECONDS) % WARMUP_SECONDS, pose: 0 };
   const all = WARMUP_SECONDS + POSE_SECONDS, t = ((seconds % all) + all) % all;
   if (t < WARMUP_SECONDS) return { warm: t, pose: 0 };
   const u = t - WARMUP_SECONDS; // in over 1.3 s, held, out over 1.3 s; the breathing of the rest at the start goes on
