@@ -31,7 +31,7 @@ export const bodyUniforms = {
   uMCol: { value: new THREE.Color(MUSCLE_LOOK.muscle) }, uMTendon: { value: new THREE.Color(MUSCLE_LOOK.tendon) },
   uMShade: { value: new THREE.Color(MUSCLE_LOOK.shade) }, uMGlow: { value: new THREE.Color(MUSCLE_LOOK.glow) },
   uMLook: { value: new THREE.Vector4(MUSCLE_LOOK.fibre, MUSCLE_LOOK.bump, MUSCLE_LOOK.rough, MUSCLE_LOOK.groove) },
-  uSee: { value: 0.88 }, // how see-through that window is: enough to see the pieces, with the smooth skin still veiling their roughness
+  uSee: { value: 0.8 }, // how see-through that window is: enough to see the pieces, with the smooth skin still veiling their roughness
   uLitK: { value: 1 }, // 0..1 on all that is lit: it comes and goes gradually (main.js)
   // the parts of a one-muscle group (upper, mid and lower chest), each in a colour: uPT = (first border, second border, on, -) of aPart; uPC the colours, lowest part first
   uPT: { value: new THREE.Vector4(0, 9, 0, 0) }, uPC: { value: [new THREE.Color(), new THREE.Color(), new THREE.Color()] },
