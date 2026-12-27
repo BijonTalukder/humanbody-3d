@@ -57,12 +57,24 @@ if FEM and P('FLAT', 1):
     for _ in range(int(P('KR', 10))):
         g = sharp.copy(); g[E2[:, 0]] |= sharp[E2[:, 1]]; g[E2[:, 1]] |= sharp[E2[:, 0]]; sharp = g & zone
     Pn = smooth(Pn, sharp, int(P('KIT', 900))); print('KNOTS', int(sharp.sum()))  # under the top: old cup seams and the knot are ironed out
+    # her sculpt's shoulders and arms are made of flat facets a few centimetres across (dense mesh, faceted shape): the outline shows corners.
+    # They are rounded by smoothing the shape itself there; hands (fingers) and the trunk are left as they are.
+    ax_ = np.abs(Pn[:, 0]); limb = (ax_ > P('LX0', 0.13)) & (ax_ < P('LX1', 0.6)) & (zz > 0.98) & (zz < 1.5)
+    if P('LIMB', 35) > 0: Pn = smooth(Pn, limb, int(P('LIMB', 35))); print('LIMBS rounded', int(limb.sum()))
     me.vertices.foreach_set('co', Pn.reshape(-1)); me.update(); print('FLATTENED', int(mark.sum()), 'of', int(reg.sum()))
 if P('DEC', 0.3 if FEM else 1) < 1:  # her sculpt is five times his: thinned for phones
     dm = body.modifiers.new('Dec', 'DECIMATE'); dm.ratio = P('DEC', 0.3)
     bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()
     nd = bpy.data.meshes.new_from_object(body.evaluated_get(dg), depsgraph=dg); body.modifiers.remove(dm); body.data = nd
     for p in body.data.polygons: p.use_smooth = True
+    if P('LONG', 0) > 0:   # decimation leaves long flat edges on smooth limbs, which show as a faceted outline: they are split on the curve
+        for _ in range(2):
+            bm = bmesh.new(); bm.from_mesh(body.data); bm.normal_update()
+            ed = [e for e in bm.edges if e.calc_length() > P('LONG', 0)]
+            if not ed: bm.free(); break
+            bmesh.ops.subdivide_edges(bm, edges=ed, cuts=1, smooth=P('LSM', 1.0), use_grid_fill=False); bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+            bm.to_mesh(body.data); bm.free(); body.data.update(); print('LONG edges split', len(ed), 'verts', len(body.data.vertices))
+        for p in body.data.polygons: p.use_smooth = True
 if FEM and P('PLUG', 1):
     # the old bikini's knot and rings are tunnels through the skin (the mesh has handles there), which no smoothing removes:
     # the skin around each is cut out, the hole closed with a flat patch, and the patch relaxed into the surface
@@ -268,6 +280,30 @@ for _ in range(int(P('REF', 3))):
     bm.to_mesh(body.data); bm.free(); body.data.update(); print('REFINE edges', len(ed), 'verts', len(body.data.vertices))
 bm = bmesh.new(); bm.from_mesh(body.data)   # slivers (incircle far smaller than circumcircle) shade as specks: they are dissolved
 bmesh.ops.dissolve_degenerate(bm, edges=bm.edges[:], dist=P('SLV', 0.0008)); bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+for _ in range(6):   # dissolving can leave a fin (an edge with three faces) or a pinhole: both are mended, and counted
+    fins = [e for e in bm.edges if len(e.link_faces) > 2]
+    if fins: bmesh.ops.delete(bm, geom=list({sorted(e.link_faces, key=lambda f: f.calc_area())[0] for e in fins}), context='FACES')
+    bmesh.ops.delete(bm, geom=[e for e in bm.edges if not e.link_faces], context='EDGES'); bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_edges], context='VERTS')
+    bd = [e for e in bm.edges if e.is_boundary]
+    r_ = bmesh.ops.holes_fill(bm, edges=bd, sides=16); bmesh.ops.triangulate(bm, faces=[f for f in r_['faces'] if len(f.verts) > 3])
+    if not fins and not r_['faces']: break
+seen_ = set(); shut = 0   # a pinhole the fill refuses (a pinched ring of a few edges) is closed by drawing its ring to one point
+for e in [e for e in bm.edges if e.is_boundary]:
+    if e in seen_ or not e.is_valid: continue
+    st = [e]; seen_.add(e); ring = []
+    while st:
+        x = st.pop(); ring.append(x)
+        for v in x.verts:
+            for y in v.link_edges:
+                if y.is_boundary and y not in seen_: seen_.add(y); st.append(y)
+    if len(ring) <= 12:
+        vs = list({v for x in ring for v in x.verts}); c_ = sum((v.co for v in vs), Vector()) / len(vs)
+        bmesh.ops.pointmerge(bm, verts=vs, merge_co=c_); shut += 1; seen_ = {x for x in seen_ if x.is_valid}
+bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-7)
+r_ = bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=12); bmesh.ops.triangulate(bm, faces=[f for f in r_['faces'] if len(f.verts) > 3])
+print('PINHOLES shut', shut)
+bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+print('MESH non-manifold', sum(1 for e in bm.edges if len(e.link_faces) > 2), 'boundary', sum(1 for e in bm.edges if e.is_boundary), 'euler', len(bm.verts) - len(bm.edges) + len(bm.faces))
 bm.normal_update(); bm.to_mesh(body.data); bm.free(); body.data.update(); print('SLIVERS dissolved, verts', len(body.data.vertices))
 ca = body.data.color_attributes.new('cloth', 'FLOAT_COLOR', 'POINT')
 for v in body.data.vertices:
@@ -348,5 +384,11 @@ def shot(name, target, dist, az, el=0.0, lens=70):
     sc.render.filepath = f'{OUT}/{TAG}{name}.png'; bpy.ops.render.render(write_still=True); print('RENDER ok', name)
 shot('face', (0, 0, ZH), 1.0, 14, 2, 85); shot('neck', (0, 0, ZH - 0.11), 1.5, 40, 5, 85); shot('neckback', (0, 0, ZH - 0.11), 1.5, 150, 8, 85)
 shot('34', (0, 0, 1.3), 2.6, 35, 5, 70); shot('front', (0, 0, 0.9), 4.2, 0, 2, 70); shot('back', (0, 0, 0.9), 4.2, 180, 2, 70)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fix_fold import unfold
+unfold(body.data)   # last: no speck-making folded triangles, no fins, no pinholes; the neck rim is the only open edge
+_bm = bmesh.new(); _bm.from_mesh(body.data)
+_nm = sum(1 for e in _bm.edges if len(e.link_faces) > 2); _eu = len(_bm.verts) - len(_bm.edges) + len(_bm.faces); _bm.free()
+if _nm or _eu != 1: raise SystemExit(f'MESH FAULT: non-manifold {_nm}, euler {_eu} (wanted 0 and 1)')
 bpy.ops.file.pack_all()  # textures travel inside the file
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(os.path.dirname(os.path.abspath(OUT)), f'gym_anatomy_character_{SEX}.blend')); print('DONE')
