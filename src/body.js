@@ -153,8 +153,8 @@ const MUSCLE_NORMAL = /* glsl */ `
 const MUSCLE_LIT = /* glsl */ `
   if (uMLit > 0.5) {
     float lE = length(vec2(dFdx(vMs.w), dFdy(vMs.w)));
-    float lIn = (lE > 0.000001 ? smoothstep(-hSoft, hSoft, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
-    float lRim = lE > 0.000001 ? (1.0 - smoothstep(0.0, hSoft, abs(vMs.w) / lE * mPx)) * vFade * (1.0 - hCloth) : 0.0;
+    float lIn = (lE > 0.000001 ? smoothstep(-hSoft, 0.012, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
+    float lRim = 0.0;
     hCol = mix(hCol, uHi, lIn * (1.0 - hL)); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.4, lIn); // the rest of its group stays, paler
   }`;
 
@@ -235,7 +235,10 @@ function material(own, source) {
   // how much of the group on this side of the border is lit, and of the one on the other side: the lit amount
   // goes from the one to the other across the border, softly, so the colour ends in the groove and not on a hard line
   float hWi = clamp(hW[hI] / max(hA, 0.001), 0.0, 1.0), hWj = clamp(hW[hJ] / max(hB, 0.001), 0.0, 1.0);
-  float hT = hE > 0.00001 ? smoothstep(-hSoft, hSoft, hD / hE * mPx) : 1.0;
+  // the colour is deepest in the middle of the group and thins out towards its border over a few centimetres
+  const float FEATHER = 0.032;
+  float hDm = hE > 0.00001 ? hD / hE * mPx : 1.0; // metres from the border
+  float hT = smoothstep(-hSoft, FEATHER, hDm), hU = smoothstep(-hSoft, FEATHER, -hDm);
   float hWt = hWi;
   // one part of the chosen group: it keeps the full colour, the rest of the group is the same colour but pale
   float pOn = step(0.3, vPartOn) * step(0.5, uPart.x) * step(0.9, hWt);
@@ -245,11 +248,11 @@ function material(own, source) {
   float pRest = pOn * (1.0 - pIn);
   float hHover = step(hWt, 0.1) * step(0.01, hWt); // a weight under 0.1 is the pointer resting on a group
   float hAi = hWi > 0.1 ? min(1.0, hWi * 2.4) * (1.0 - 0.62 * pRest) : 0.0, hAj = hWj > 0.1 ? min(1.0, hWj * 2.4) : 0.0;
-  hL = mix(hAj, hAi, hT);
+  hL = min(1.0, hAi * hT + hAj * hU);
   vec3 hAmber = mix(uHi, vec3(1.0, 0.74, 0.2), 0.8); // helpers of an exercise: amber, the main muscle the colour of its group
-  hCol = mix(mix(hAmber, uHi, smoothstep(0.5, 0.9, hWj)), mix(hAmber, uHi, smoothstep(0.5, 0.9, hWi)), hAi + hAj > 0.0 ? clamp((hAi * hT) / max(hAi * hT + hAj * (1.0 - hT), 0.0001), 0.0, 1.0) : 1.0);
+  hCol = mix(mix(hAmber, uHi, smoothstep(0.5, 0.9, hWj)), mix(hAmber, uHi, smoothstep(0.5, 0.9, hWi)), hAi + hAj > 0.0 ? clamp((hAi * hT) / max(hAi * hT + hAj * hU, 0.0001), 0.0, 1.0) : 1.0);
   // a light rim where lit meets unlit, in the colour of the group
-  float hRim = hE > 0.00001 ? (1.0 - smoothstep(0.0, hSoft, hD / hE * mPx)) * abs(hAi - hAj) : 0.0;
+  float hRim = 0.0;
   hRim = max(hRim, 0.6 * pOn * (1.0 - smoothstep(0.0, pS, min(abs(vPart - uPart.y), abs(vPart - uPart.z)))));
   ${MUSCLE_LIT}
   // opening from the tapped point: nothing lit beyond the front, a bright front, a glow that dies away behind it
