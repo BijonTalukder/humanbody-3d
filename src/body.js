@@ -57,7 +57,8 @@ vec3 rotZ(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - 
 vec3 rotY(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(k * d.x + s * d.z, d.y, -s * d.x + k * d.z); }
 // How much of the trunk goes with the shoulder as it is shrugged or rolled (the arm itself, aArm.x, goes wholly):
 // in front from nothing at the breastbone to all of it at the shoulder, the upper chest only partly; behind, the
-// shoulder blade, from a little off the spine down to its lower corner; on top the trapezius, but not the neck.
+// shoulder blade, from a little off the spine down to its lower corner; on top the trapezius, but not the neck, and
+// nothing at all from the jaw up.
 // By position at rest, so skin, the pieces under it and picking all agree (blender/rig.py: warmup does the same
 // with the shoulder bones).
 float girdle(vec3 p) {
@@ -66,7 +67,8 @@ float girdle(vec3 p) {
   float lat = mix(smoothstep(0.03, 0.12, ax), smoothstep(0.015, 0.16, ax), front);
   float lo = mix(smoothstep(uChest.x - 0.08, uChest.y - 0.06, p.y), smoothstep(uChest.x - 0.04, uChest.y - 0.02, p.y), front);
   float neck = smoothstep(uNeck.x - 0.03, uNeck.x + 0.05, p.y) * (1.0 - smoothstep(0.06, 0.13, ax));
-  return lat * lo * (1.0 - neck);
+  float head = smoothstep(uNeck.x + 0.01, uNeck.x + 0.07, p.y); // nothing from the jaw up: ears and hair stay with the head
+  return lat * lo * (1.0 - neck) * (1.0 - head);
 }
 vec3 bodyIdle(vec3 p) {
   float side = p.x < 0.0 ? -1.0 : 1.0;
