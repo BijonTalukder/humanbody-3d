@@ -21,6 +21,10 @@ export const bodyUniforms = {
   // (rad: left up, left back, right up, right back), and x: how much the warm-up has the body instead of the idle
   // motion's swing and look round, y: its breath 0..1, z: the head tipped to his left (rad: the top of it to +x; - to his right)
   uGird: { value: new THREE.Vector4() },
+  // a held pose of the arms (warmup.js: vPose): turns of the upper arm about the shoulder, the forearm about the elbow
+  // and the hand about the wrist, each an axis (of his left side, x > 0; mirrored for the right) and an angle already
+  // scaled by how far into the pose; uPW: the wrist at rest, and how far into the pose (0: none)
+  uPA: { value: new THREE.Vector4(1, 0, 0, 0) }, uPF: { value: new THREE.Vector4(1, 0, 0, 0) }, uPH: { value: new THREE.Vector4(1, 0, 0, 0) }, uPQ: { value: new THREE.Vector4(1, 0, 0, 0) }, uPW: { value: new THREE.Vector4() },
   uWarm: { value: new THREE.Vector3() },
   uW: { value: new Float32Array(N) }, // how strongly each group is lit, 0..1
   uHi: { value: new THREE.Color(0xff5a1f) },
@@ -48,7 +52,7 @@ export const bodyUniforms = {
 const GLSL = /* glsl */ `
 attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear; attribute vec2 aFade; /* x: where the skin fades; y: depth inside what is lit (lightDepth) */ attribute vec4 aMs; attribute vec2 aMu;
 uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart; uniform float uLift;
-uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck; uniform vec4 uGird; uniform vec3 uWarm;
+uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck; uniform vec4 uGird; uniform vec3 uWarm; uniform vec4 uPA; uniform vec4 uPF; uniform vec4 uPH; uniform vec4 uPQ; uniform vec4 uPW;
 varying float vLd;
 varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn; varying float vFade; varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
 invariant gl_Position; // the skin is drawn twice when it is see-through (depth, then colour): both have to land on the same depth
@@ -70,10 +74,30 @@ float girdle(vec3 p) {
   float head = smoothstep(uNeck.x + 0.01, uNeck.x + 0.07, p.y); // nothing from the jaw up: ears and hair stay with the head
   return lat * lo * (1.0 - neck) * (1.0 - head);
 }
+vec3 rotA(vec3 p, vec3 c, vec3 k, float a) { vec3 d = p - c; float s = sin(a), q = cos(a); return c + d * q + cross(k, d) * s + k * dot(k, d) * (1.0 - q); }
 vec3 bodyIdle(vec3 p) {
   float side = p.x < 0.0 ? -1.0 : 1.0;
   vec3 S = vec3(uS.x * side, uS.yz), E = vec3(uE.x * side, uE.yz);
-  float calm = 1.0 - uWarm.x; // the warm-up takes the place of the idle swing and look round
+  // a held pose (hands on the hips): the hand turns about the wrist, the forearm about the elbow, the arm about the
+  // shoulder, innermost first, all by where the point lies at rest. The hand is what lies past the wrist on the line
+  // from the elbow (aArm.y carries forearm and hand alike).
+  if (uPW.w > 0.0) {
+    vec3 Wr = vec3(uPW.x * side, uPW.yz), m = vec3(1.0, side, side); // (an axis mirrored in x: its y and z change sign)
+    float tt = dot(p - E, Wr - E) / dot(Wr - E, Wr - E), fk = smoothstep(0.12, 0.88, aArm.y); // (the weight sharpened: a bend this deep in a soft weight reads as a hose, not an elbow)
+    float hk = smoothstep(0.84, 1.08, tt) * fk;
+    // the elbow bent, the biceps swells: the front of the upper arm (the side the forearm folds to) pushed out from its
+    // axis, most at the middle of the belly, in proportion to the arm's own thickness there
+    vec3 ax = normalize(E - S); float ta = dot(p - S, E - S) / dot(E - S, E - S);
+    vec3 r = p - S - ax * dot(p - S, ax), fr = normalize(vec3(0.0, 0.0, 1.0) - ax * ax.z);
+    float front = smoothstep(-0.1, 0.75, dot(normalize(r + 1e-6), fr));
+    p += r * 0.2 * uPW.w * front * smoothstep(0.12, 0.45, ta) * (1.0 - smoothstep(0.68, 0.97, ta)) * aArm.x * (1.0 - fk);
+    p = rotA(p, Wr, uPH.xyz * m, uPH.w * hk);
+    p = rotA(p, E, uPF.xyz * m, uPF.w * fk);
+    float ak = clamp((aArm.x - 0.06) / 0.94, 0.0, 1.0);
+    p = rotA(p, S, uPQ.xyz * m, uPQ.w * ak * max(fk, smoothstep(0.08, 0.92, ta))); // the twist, from none at the shoulder to all of it at the elbow
+    p = rotA(p, S, uPA.xyz * m, uPA.w * ak); // (a trace of arm weight down the side would draw a sliver out of the waist)
+  }
+  float calm = (1.0 - uWarm.x) * (1.0 - uPW.w); // the warm-up and a pose take the place of the idle swing and look round
   // warm-up: the shoulder turns about the top of the breastbone, up (about z) and back (about y); the arm hangs on,
   // taking back most of the shoulder's turn about its own joint, so it swings a little as a loose arm does
   vec2 g2 = side > 0.0 ? uGird.xy : uGird.zw;
@@ -366,7 +390,7 @@ function withIdle(m, own, glsl = HEAD_GLSL) {
   const before = m.onBeforeCompile;
   m.onBeforeCompile = (shader, r) => {
     before?.(shader, r);
-    Object.assign(shader.uniforms, { uTime: bodyUniforms.uTime, uIdle: bodyUniforms.uIdle, uGird: bodyUniforms.uGird, uWarm: bodyUniforms.uWarm }, own);
+    Object.assign(shader.uniforms, { uTime: bodyUniforms.uTime, uIdle: bodyUniforms.uIdle, uGird: bodyUniforms.uGird, uWarm: bodyUniforms.uWarm, uPA: bodyUniforms.uPA, uPF: bodyUniforms.uPF, uPH: bodyUniforms.uPH, uPQ: bodyUniforms.uPQ, uPW: bodyUniforms.uPW }, own);
     const lit = shader.vertexShader.includes('#include <normal_pars_vertex>'); // (a material without light has no normal to turn)
     shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${glsl}`).replace('#include <project_vertex>',
       `vec4 mvPosition = vec4( transformed, 1.0 );

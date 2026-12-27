@@ -9,7 +9,7 @@ import { bodyUniforms, colourParts, lightGroups, lightPart, loadBody, setBodyTon
 import { buildFitted, decodeFit, UNDER } from './fitted.js';
 import { exercisesFor, muscleOf } from './muscles.js';
 import { SHOWN } from './shown.js';
-import { warmupAt } from './warmup.js';
+import { loopAt, vPose, warmupAt } from './warmup.js';
 import { equipmentLabel, groupsOf, listFor, loadExercises, weightsFor } from './workouts.js';
 import { ROLE_COLORS, demoState, setDemoPlaying, setDemoSpeed, showDemo, stopDemo, updateDemo } from './demo.js';
 
@@ -1688,16 +1688,25 @@ applyLook();
 // The figure on the home screen, him or her, warms up all the time (src/warmup.js), turned or not, the pointer on it
 // or not (picking follows the motion on the GPU); once a muscle is chosen it eases out, and back in from where it
 // stopped when the choice is let go. Only in the Body view: the anatomy views keep their own idle motion.
-const warm = { t: 0, k: 0 };
+const warm = { t: 0, k: 0 }, poses = {}; // poses: the hands-on-hips pose of each body, worked out once
 function stepWarmup(dt) {
   const want = view === 'body' && !selected && !selGroup ? 1 : 0;
   warm.k += (want - warm.k) * Math.min(1, dt * (want < warm.k ? 4 : 0.8));
   if (warm.k > 0.002) warm.t += dt;
   // checks hold the figure still (dev.hold), at rest unless they name a moment of the warm-up (hold.warm, seconds)
   if (dev.hold) warm.k = dev.hold.warm === undefined ? 0 : 1;
-  const w = warmupAt(dev.hold?.warm ?? warm.t, BODIES[sex].landmarks, bodyUniforms.uGird.value);
+  // the loop: the warm-up, then the hands on the hips for a few seconds (checks: hold.warm, hold.pose 0..1)
+  const L = BODIES[sex].landmarks, at = loopAt(dev.hold?.warm ?? warm.t);
+  const w = warmupAt(at.warm, L, bodyUniforms.uGird.value);
   bodyUniforms.uGird.value.multiplyScalar(warm.k);
   bodyUniforms.uWarm.value.set(warm.k, w.breath, w.tilt * warm.k);
+  const k = (dev.hold?.pose ?? at.pose) * warm.k, P = (poses[sex] ||= L.hips ? vPose(L, L.hips) : null);
+  if (!P) return;
+  bodyUniforms.uPA.value.set(P.A[0], P.A[1], P.A[2], P.A[3] * k);
+  bodyUniforms.uPF.value.set(P.F[0], P.F[1], P.F[2], P.F[3] * k);
+  bodyUniforms.uPH.value.set(P.H[0], P.H[1], P.H[2], P.H[3] * k);
+  bodyUniforms.uPQ.value.set(P.T[0], P.T[1], P.T[2], P.T[3] * k);
+  bodyUniforms.uPW.value.set(P.W[0], P.W[1], P.W[2], k);
 }
 
 const timer = new THREE.Timer();

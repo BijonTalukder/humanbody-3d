@@ -22,6 +22,7 @@ export const BODIES = {
       H: [0.12, 0.93, 0.0], K: [0.122, 0.485, 0.0], A: [0.18, 0.085, -0.03],
       crotch: 0.865, chin: 1.51, trunk: [0.865, 1.04, 1.24, 1.38, 1.45, 1.51],
       rArm: [0.078, 0.07], armFree: 0.03, shoulderOut: -0.05, handT: 1.0, pit: 0.065,
+      hips: { wrist: [0.192, 1.095, -0.045] }, // hands on the hips (warmup.js vPose): where the wrist goes
       // where the skin stops fading (body.js: fadeMask), metres, as [fades fully, solid]: neck below the rim of the
       // head's skin, wrist along the forearm past W (negative: before it), ankle above A
       fade: { neck: [0.041, 0.006], wrist: [-0.055, -0.02], ankle: [0.115, 0.075] }, // ankle: the joint itself would be [0.05, 0.012], which shows the band of the retinaculum as a sock
@@ -49,6 +50,7 @@ export const BODIES = {
       H: [0.12, 0.947, 0.0], K: [0.175, 0.547, 0.0], A: [0.253, 0.168, -0.03],
       crotch: 0.863, chin: 1.49, trunk: [0.863, 1.1, 1.22, 1.385, 1.44, 1.49],
       rArm: [0.07, 0.06], armFree: 0.03, shoulderOut: -0.05, handT: 1.0, pit: 0.065, armClear: 0.1,
+      hips: { wrist: [0.15, 1.115, 0.0] },
       fade: { neck: [0.041, 0.006], wrist: [-0.055, -0.02], ankle: [0.125, 0.085] }, // her ankle: she stands on her toes, the joint lies well above A
     },
   },
