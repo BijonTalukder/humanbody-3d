@@ -275,8 +275,8 @@ function material(own, source) {
   ${MUSCLE_COLOUR}
   // where there is no muscle paint to show (the wear, the ends of the limbs): the colour laid over what is there
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol, (0.3 + 0.3 * hParts) * hL * uIn * mCan); // the window: skin like tinted glass
-  hAmt = hL * (1.0 - mCan) * 0.86;
-  diffuseColor.rgb = mix(diffuseColor.rgb, hCol * mix(1.0, 0.8, hCloth), hAmt); // through the wear: the same colour, a shade deeper
+  hAmt = hL * (1.0 - mCan) * mix(0.86, 0.4, hCloth); // on the wear: a light wash of the colour, the cloth still to be seen
+  diffuseColor.rgb = mix(diffuseColor.rgb, hCol, hAmt);
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
   diffuseColor.rgb *= 1.0 + uCav * (0.22 * max(-vCav, 0.0) - 0.62 * max(vCav, 0.0)) * (1.0 - 0.45 * max(hAmt, hL));
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(hCol, vec3(1.0), 0.3), 0.22 * hRim);
