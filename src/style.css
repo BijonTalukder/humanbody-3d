@@ -83,10 +83,11 @@ h1 { margin: 0 0 10px; font-size: clamp(30px, 6vw, 44px); letter-spacing: -0.02e
 .g-dot { position: absolute; left: 0; top: 0; will-change: transform, opacity; opacity: 0; }
 .g-dot i { position: absolute; left: -6px; top: -6px; width: 12px; height: 12px; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 12px 2px var(--c); }
 .g-dot span { position: absolute; left: 13px; top: -11px; padding: 3px 9px; border-radius: 999px; background: rgba(12, 14, 19, 0.82); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); font-size: 11.5px; font-weight: 650; color: #f2f4f8; white-space: nowrap; transition: opacity 0.25s; }
-.g-dot.fly span { opacity: 0; }
+.g-dot.fly span { opacity: 0.92; font-size: 10.5px; padding: 2px 7px; } /* once the lines are drawn the names stay, smaller */
 #gather svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 #gather path[pathLength] { stroke-dasharray: 1; }
 #gather circle { transition: opacity 0.2s; }
+#gather circle.mark { stroke: #fff; stroke-width: 2; }
 #pin.lefty span { left: auto; right: 14px; }
 #gather path { fill: none; stroke-width: 2; stroke-linecap: round; filter: drop-shadow(0 0 4px currentColor); transition: opacity 0.4s; }
 #pin.wait span, #pin.wait i { opacity: 0; }

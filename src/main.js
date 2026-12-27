@@ -775,8 +775,10 @@ function startGather(id, side) {
     el.innerHTML = `<i></i><span>${esc(muscleOf(m.title)?.name || m.title)}</span>`;
     $('gather').append(el);
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); line.style.stroke = colour; line.setAttribute('pathLength', '1'); svg.append(line);
-    return { el, line, at: m.at, turn: (i % 2 ? -1 : 1) * (1.1 + 0.35 * i), delay: i * 0.09 };
+    const mark = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); mark.setAttribute('r', '5'); mark.setAttribute('class', 'mark'); mark.style.fill = colour; svg.append(mark);
+    return { el, line, mark, at: m.at, turn: (i % 2 ? -1 : 1) * (1.1 + 0.35 * i), delay: i * 0.09 };
   });
+  $('gather').append(svg); // over the names: a dot is never hidden under the name of its neighbour
   gather.t0 = performance.now() + 450; // after the muscle has opened
 }
 const gPos = new THREE.Vector3();
@@ -794,7 +796,11 @@ function stepGather(now) {
   // outwards: away from the middle of the body (its axis on the screen); in the middle, to the left, clear of the panel
   gPos.set(0, controls.target.y, 0).project(camera);
   const cx = (gPos.x * 0.5 + 0.5) * window.innerWidth;
-  if (!gather.side) gather.side = mx - cx > 12 ? 1 : -1; // kept while the group is chosen: the name does not jump sides as the view turns
+  if (!gather.side) {
+    gather.side = mx - cx > 12 ? 1 : -1;
+    const room = 250, right = window.innerWidth - (document.body.classList.contains('has-panel') && window.innerWidth > 700 ? 380 : 0); // the name has to fit beside the body
+    if (gather.side < 0 && lo - room < 0) gather.side = 1; else if (gather.side > 0 && hi + room > right && lo - room > 0) gather.side = -1;
+  } // kept while the group is chosen: the name does not jump sides as the view turns
   const side = gather.side, jx = (side > 0 ? hi : lo) + side * 78, jy = my, lx = jx + side * 44;
   // the names of the muscles must not lie on one another
   let last = -Infinity;
@@ -812,8 +818,11 @@ function stepGather(now) {
     const back = k >= 1; // landed: the dot is back on its muscle, at the far end of its line
     d.el.style.transform = `translate(${(back ? d.x0 : x).toFixed(1)}px, ${(back ? d.y0 : y).toFixed(1)}px)`;
     d.el.style.opacity = t < 0 ? 0 : Math.min(1, (t - d.delay) / 0.25);
+    d.mark.setAttribute('cx', d.x0.toFixed(1)); d.mark.setAttribute('cy', d.y0.toFixed(1)); d.mark.style.opacity = back ? 1 : 0;
     d.el.classList.toggle('fly', k > 0);
-    d.el.classList.toggle('left', side > 0); // the names on the side away from the lines
+    d.el.classList.toggle('left', side > 0);
+    // the names in a column beyond the outermost dot, so that none lies on a dot
+    d.el.lastElementChild.style[side > 0 ? 'right' : 'left'] = `${(13 + (side > 0 ? d.x0 - lo : hi - d.x0)).toFixed(1)}px`; d.el.lastElementChild.style[side > 0 ? 'left' : 'right'] = 'auto'; // the names on the side away from the lines
     if (back) landed++;
   }
   const q = Math.min(1, Math.max(0, (t - latest) / TRUNK));
