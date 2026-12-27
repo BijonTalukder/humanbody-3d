@@ -731,6 +731,52 @@ function stepReveal(now) {
   bodyUniforms.uRev.value.w = t > 1.6 ? 9 : 1.3 * (1 - (1 - k) ** 2.2) + Math.max(0, t - 0.9) * 4; // eases out over the group, then leaves the body
   if (t > 1.6) reveal.t0 = -1;
 }
+// A group is several muscles: when it is chosen, a dot starts on each of them, with its name, and they wind in
+// to the pin of the group, where they become one. So it is seen that the exercises listed are for all of them.
+const gather = { t0: -1, dots: [] };
+function startGather(id, side) {
+  $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = [];
+  if (!id || !body || lessMotion.matches) return;
+  // of one side (the two are the same muscles); and only what the trainer's table counts to this group, when that leaves a few
+  let list = body.musclesIn(id, side || 1, 6);
+  const mine = list.filter((m) => muscleOf(m.title)?.group === id);
+  list = (mine.length >= 2 ? mine : list).slice(0, 4);
+  if (list.length < 2) return;
+  const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
+  gather.dots = list.map((m, i) => {
+    const el = document.createElement('div'); el.className = 'g-dot'; el.style.setProperty('--c', colour);
+    el.innerHTML = `<i></i><span>${esc(muscleOf(m.title)?.name || m.title)}</span>`;
+    $('gather').append(el);
+    return { el, at: m.at, turn: (i % 2 ? -1 : 1) * (1.1 + 0.35 * i), delay: i * 0.09 };
+  });
+  gather.t0 = performance.now() + 450; // after the muscle has opened
+}
+const gPos = new THREE.Vector3();
+function stepGather(now, pinX, pinY) {
+  if (gather.t0 < 0) return;
+  const t = (now - gather.t0) / 1000, SHOW = 1.1, FLY = 0.9;
+  if (t > SHOW + FLY + 0.5) { $('gather').innerHTML = ''; gather.t0 = -1; $('pin').classList.remove('pulse'); return; }
+  let landed = 0;
+  for (const d of gather.dots) { gPos.copy(d.at).project(camera); d.x0 = (gPos.x * 0.5 + 0.5) * window.innerWidth; d.y0 = (-gPos.y * 0.5 + 0.5) * window.innerHeight; }
+  // the names must not lie on one another: on each side of the pin they are spread at least a line apart
+  for (const left of [true, false]) {
+    let last = -Infinity;
+    for (const d of gather.dots.filter((d) => d.x0 < pinX === left).sort((a, b) => a.y0 - b.y0)) { const y = Math.max(d.y0, last + 27); d.el.lastElementChild.style.marginTop = `${(y - d.y0).toFixed(1)}px`; last = y; }
+  }
+  for (const d of gather.dots) {
+    const x0 = d.x0, y0 = d.y0;
+    const k = Math.min(1, Math.max(0, (t - SHOW - d.delay) / FLY)), e = k * k * (3 - 2 * k);
+    // winding in: the way from the pin to the muscle, shrunk and turned
+    const dx = x0 - pinX, dy = y0 - pinY, a = d.turn * Math.PI * e, r = 1 - e, c = Math.cos(a), s = Math.sin(a);
+    const x = pinX + r * (dx * c - dy * s), y = pinY + r * (dx * s + dy * c);
+    d.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    d.el.style.opacity = t < 0 ? 0 : Math.min(1, (t - d.delay) / 0.25) * (k >= 1 ? 0 : 1);
+    d.el.classList.toggle('fly', k > 0);
+    d.el.classList.toggle('left', x0 < pinX);
+    if (k >= 1) landed++;
+  }
+  $('pin').classList.toggle('pulse', landed === gather.dots.length);
+}
 function relight() {
   const w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
   const main = exercise ? Object.keys(w).find((id) => w[id] === 1) : selGroup;
@@ -806,15 +852,18 @@ function select(s, part = null, normal = null, fly = true) {
 
 let selMuscle = null; // Body view: one muscle of the chosen group ({ id, title, part, side }), by a second tap
 function selectMuscle(m) {
+  $('gather').innerHTML = ''; gather.t0 = -1;
   selMuscle = m; exercise = null; stopDemo(); listLimit = 30; selPart = null;
   body?.lightMuscle(m ? m.id : null, false);
   renderPanel(); relight(); onResize();
 }
 function selectGroup(id, side = 0, normal = null, fly = true, point = null) {
   if (selMuscle) { selMuscle = null; body?.lightMuscle(null); }
-  if (id !== selGroup) { exercise = null; stopDemo(); listLimit = 30; selPart = null; openFrom(id ? point : null); }
+  const fresh = id !== selGroup;
+  if (fresh) { exercise = null; stopDemo(); listLimit = 30; selPart = null; openFrom(id ? point : null); }
   selGroup = id;
   selSide = (id && side) || 0;
+  if (fresh) startGather(id, selSide);
   renderPanel();
   relight();
   onResize();
@@ -1141,6 +1190,7 @@ function frame() {
       const x = (pinPos.x * 0.5 + 0.5) * window.innerWidth, y = (-pinPos.y * 0.5 + 0.5) * window.innerHeight;
       $('pin').style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
       $('pin').style.opacity = pinPos.z < 1 ? 1 : 0;
+      stepGather(performance.now(), x, y);
     }
   }
 }

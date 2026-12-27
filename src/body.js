@@ -983,6 +983,28 @@ export async function loadBody(sex, loader) {
       const g = sample(renderer, camera, x, y, w, h) ? pixel[0] : 0;
       return g && g < N ? { id: GROUPS[g - 1].id, side: pixel[1] > 127 ? 1 : -1 } : null;
     },
+    /**
+     * The muscles that make up a group where it shows on the skin, largest first (at most `most`, none under a
+     * twelfth of it): [{ title, at: Vector3 (a point on the skin, in the world), share }]. On the side of x, or both.
+     */
+    musclesIn(groupId, x = 0, most = 4) {
+      const g = INDEX[groupId];
+      if (!paint || !g) return [];
+      const by = new Map(); let all = 0;
+      for (let i = 0; i < pos.count; i++) {
+        const v = mid[i];
+        if (!v || group[i] !== g || (x && pos.getX(i) * x < 0)) continue;
+        const key = paint.names[v].t;
+        let e = by.get(key); if (!e) by.set(key, (e = { title: key, n: 0, c: new THREE.Vector3(), verts: [] }));
+        e.n++; all++; e.c.add(p.fromBufferAttribute(pos, i)); e.verts.push(i);
+      }
+      return [...by.values()].filter((e) => e.n > all / 12).sort((a, b) => b.n - a.n).slice(0, most).map((e) => {
+        e.c.divideScalar(e.n);
+        let best = 0, bd = Infinity; // the skin point nearest the middle: the middle itself may lie inside the limb
+        for (const i of e.verts) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(e.c); if (d < bd) { bd = d; best = i; } }
+        return { title: e.title, share: e.n / all, at: mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, best)) };
+      });
+    },
     /** Where a group lies; on the side of x when its two halves are apart (an arm, a leg). */
     boxOf(id, x = 0) {
       const [l, r] = boxes[INDEX[id]];
