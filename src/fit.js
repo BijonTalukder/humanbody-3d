@@ -8,6 +8,10 @@
 //              anatomy's outer radius; every cross-section is scaled by their ratio, deep layers in proportion.
 //   3. settle: what is left is evened out against the skin itself: the outer surface is brought to a few
 //              millimetres under the skin, and no vertex is left outside it.
+//   4. relax:  steps 2 and 3 move neighbouring vertices by different amounts, which crumples a piece (its
+//              triangles meet at sharp angles that the source does not have). How far each vertex has gone since
+//              step 1 is evened out over the piece's own surface, what that brings out is taken back in as a
+//              smooth dent, and the check of step 3 runs again.
 //
 // Coordinates: metres, y up, the figure faces +z. Landmarks are those of src/bodies.js (right half, x > 0).
 
@@ -471,7 +475,7 @@ function table(t0, t1, nt, na, wrap = true) {
  * Returns { pos: Float32Array (fitted), seg: per vertex weights (debug), log }.
  */
 export function fitAnatomy(input, opt = {}) {
-  const O = { margin: 0.003, settle: 4, depth: 0.003, step: 0.015, thick: 0.04, least: 0.001, even: 6, grid: 0.004, ...opt };
+  const O = { margin: 0.003, settle: 4, relax: 20, depth: 0.003, step: 0.015, thick: 0.04, least: 0.001, even: 6, grid: 0.004, ...opt };
   const { pos, start, struct, spans, skin } = input;
   const n = pos.length / 3, meshes = start.length - 1, LA = input.from, LB = input.to;
   const A = skeleton(LA), B = skeleton(LB);
@@ -662,7 +666,7 @@ export function fitAnatomy(input, opt = {}) {
   if (O.stage === 2) return { pos: P2, W, log, tables: { skinR, bodyR, ratio } };
 
   // -------- 3. settle against the skin itself
-  settle(P2, hullOf, input, O, log);
+  settle(P2, hullOf, input, O, log, P1);
   log.total = performance.now() - t0;
   return { pos: P2, W, log };
 }
@@ -753,7 +757,7 @@ function boxes(input, A, B, W, hullOf, SP, ns, log) {
  * the layers under that patch of skin are moved along its normal, most at the surface and less with depth;
  * then whatever is still outside is put inside.
  */
-function settle(P, hullOf, input, O, log) {
+function settle(P, hullOf, input, O, log, P1) {
   const skin = input.skin;
   const n = P.length / 3, F = skinField(skin);
   const sv = skin.pos.length / 3, idx = skin.idx, nrm = skin.nrm;
@@ -859,14 +863,13 @@ function settle(P, hullOf, input, O, log) {
       if (!moved && !movedE) break;
     }
   };
-  log.safety = [];
-  vertices('vertices');
+  const safe = (tag) => {
+  vertices(`vertices${tag}`);
   // Triangles: with all its corners inside, a triangle can still cut through the air - across a groove of the
   // skin, or from the arm to the ribs under the armpit. Where the middle of a triangle or of one of its edges
   // is outside, its corners are drawn the way the field leads in from that point (towards the closed end of a
   // gap), and then kept inside as vertices; again and again, a few millimetres at a time.
   const tri = input.index;
-  log.triangles = [];
   if (tri) {
     const acc = new Float32Array(n * 3), cnt = new Uint16Array(n), hot = new Uint8Array(tri.length / 3).fill(1);
     for (let turn = 0; turn < (O.triTurns ?? 40); turn++) {
@@ -911,11 +914,97 @@ function settle(P, hullOf, input, O, log) {
         acc[i * 3] = acc[i * 3 + 1] = acc[i * 3 + 2] = 0; cnt[i] = 0; seen[i] = 1; if (at[i] === -1) at[i] = 0;
         walkIn(i); moved++;
       }
-      log.triangles.push({ bad, moved });
+      log.triangles.push({ tag, bad, moved });
       if (!bad) break;
     }
-    vertices('after triangles');
+    vertices(`after triangles${tag}`);
   }
+  };
+  log.safety = []; log.triangles = [];
+  safe('');
+  if (P1 && O.relax) {
+    relax(P, P1, input, S, O, log, g);
+    for (let i = 0; i < n; i++) { seen[i] = 1; if (at[i] === -1) at[i] = 0; dist[i] = S.at(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); }
+    safe(' (relaxed)');
+  }
+}
+
+/**
+ * The vertices of the anatomy figure that lie at one place (a piece's vertices doubled along its seams, and the
+ * seam of a muscle with its tendon) as one, and their neighbours along the triangles: { of, count, nb, first }.
+ */
+function welded(input) {
+  const pos = input.pos, n = pos.length / 3, of = new Int32Array(n), ids = new Map();
+  for (let i = 0; i < n; i++) {
+    const k = `${Math.round(pos[i * 3] * 1e5)},${Math.round(pos[i * 3 + 1] * 1e5)},${Math.round(pos[i * 3 + 2] * 1e5)}`;
+    let w = ids.get(k);
+    if (w === undefined) ids.set(k, (w = ids.size));
+    of[i] = w;
+  }
+  const count = ids.size, I = input.index, deg = new Uint32Array(count + 1);
+  for (let t = 0; t < I.length; t += 3) for (let e = 0; e < 3; e++) deg[of[I[t + e]]] += 2;
+  const first = new Uint32Array(count + 1);
+  for (let w = 0; w < count; w++) first[w + 1] = first[w] + deg[w];
+  const nb = new Int32Array(first[count]), fill = first.slice(0, count);
+  for (let t = 0; t < I.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = of[I[t + e]], b = of[I[t + ((e + 1) % 3)]];
+    if (a === b) continue;
+    nb[fill[a]++] = b; nb[fill[b]++] = a;
+  }
+  return { of, count, nb, first, end: fill };
+}
+
+/**
+ * The way each vertex has gone since the pose (P - P1), evened out over the surface, while the surface is kept
+ * inside the skin: O.relax rounds of a few passes of evening, each followed by taking in what came out (by the
+ * distance field, the way it leads in). Since the next round evens those moves out again, what had to go in
+ * takes its neighbours along instead of standing in as a dent of single vertices.
+ */
+function relax(P, P1, input, S, O, log, g) {
+  const W = (input.weld ||= welded(input)), n = P.length / 3, c = W.count;
+  const D = new Float64Array(c * 3), X = new Float64Array(c * 3), k = new Float64Array(c);
+  for (let i = 0; i < n; i++) {
+    const w = W.of[i] * 3;
+    for (let a = 0; a < 3; a++) { D[w + a] += P[i * 3 + a] - P1[i * 3 + a]; X[w + a] += P1[i * 3 + a]; }
+    k[W.of[i]]++;
+  }
+  for (let w = 0; w < c; w++) for (let a = 0; a < 3; a++) { D[w * 3 + a] /= k[w]; X[w * 3 + a] /= k[w]; }
+  const E = new Float64Array(c * 3), lam = O.relaxStep ?? 0.6, want = O.least * 2;
+  const even = () => {
+    for (let w = 0; w < c; w++) {
+      const a = W.first[w], b = W.end[w];
+      if (a === b) { E[w * 3] = D[w * 3]; E[w * 3 + 1] = D[w * 3 + 1]; E[w * 3 + 2] = D[w * 3 + 2]; continue; }
+      let x = 0, y = 0, z = 0;
+      for (let q = a; q < b; q++) { const v = W.nb[q] * 3; x += D[v]; y += D[v + 1]; z += D[v + 2]; }
+      const m = b - a;
+      E[w * 3] = D[w * 3] + lam * (x / m - D[w * 3]); E[w * 3 + 1] = D[w * 3 + 1] + lam * (y / m - D[w * 3 + 1]); E[w * 3 + 2] = D[w * 3 + 2] + lam * (z / m - D[w * 3 + 2]);
+    }
+    D.set(E);
+  };
+  const rounds = [];
+  for (let r = 0; r < O.relax; r++) {
+    for (let p = 0; p < (O.relaxPasses ?? 3); p++) even();
+    let out = 0;
+    for (let w = 0; w < c; w++) {
+      let x = X[w * 3] + D[w * 3], y = X[w * 3 + 1] + D[w * 3 + 1], z = X[w * 3 + 2] + D[w * 3 + 2], d = S.at(x, y, z);
+      if (d <= -want) continue;
+      out++;
+      for (let it = 0; it < 8 && d > -want; it++) {
+        if (!S.way(x, y, z, g)) break;
+        const s = Math.min(d + want + 0.0002, 0.003);
+        x -= g[0] * s; y -= g[1] * s; z -= g[2] * s; d = S.at(x, y, z);
+      }
+      D[w * 3] = x - X[w * 3]; D[w * 3 + 1] = y - X[w * 3 + 1]; D[w * 3 + 2] = z - X[w * 3 + 2];
+    }
+    rounds.push(out);
+  }
+  let moved = 0;
+  for (let i = 0; i < n; i++) {
+    const w = W.of[i], x = P1[i * 3] + D[w * 3], y = P1[i * 3 + 1] + D[w * 3 + 1], z = P1[i * 3 + 2] + D[w * 3 + 2];
+    moved = Math.max(moved, Math.hypot(x - P[i * 3], y - P[i * 3 + 1], z - P[i * 3 + 2]));
+    P[i * 3] = x; P[i * 3 + 1] = y; P[i * 3 + 2] = z;
+  }
+  log.relax = { rounds: O.relax, welded: c, farthestMm: +(moved * 1000).toFixed(2), outsideByRound: rounds.filter((_, i) => i % 5 === 0 || i === rounds.length - 1) };
 }
 
 /**

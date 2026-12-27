@@ -248,3 +248,30 @@ export async function check(h, sex) {
   const rs = report(input, sd, (q) => input.muscular[q]);
   return { sex, pieces: k, vertices: verts, byNearestSkinVertex: rep, byField: { outside: rs.outside, outsideOver0_5mm: rs.outsideOver0_5mm, worstMm: rs.worstMm, worst: rs.worst20.slice(0, 6) } };
 }
+
+/**
+ * How crumpled the pieces are: per piece whose name matches `re`, the share of inner edges whose two triangles
+ * meet at more than 60 degrees, for each set of positions in `sets` ({ name: Float32Array }). Edges are taken
+ * by position (a piece's vertices doubled along its seams are one), so a seam is not counted as an edge of the rim.
+ */
+export function sharp(input, sets, re) {
+  const meshOf = (i) => { let a = 0, b = input.start.length - 1; while (b - a > 1) { const c = (a + b) >> 1; if (input.start[c] <= i) a = c; else b = c; } return a; };
+  const tris = new Map();
+  const I = input.index;
+  for (let t = 0; t < I.length; t += 3) { const m = meshOf(I[t]); if (!re.test(input.names[m])) continue; (tris.get(m) || tris.set(m, []).get(m)).push(t); }
+  const out = {};
+  for (const [m, ts] of tris) {
+    const P0 = input.pos, ids = new Map(), weld = (i) => { const k = `${P0[i * 3].toFixed(5)},${P0[i * 3 + 1].toFixed(5)},${P0[i * 3 + 2].toFixed(5)}`; if (!ids.has(k)) ids.set(k, ids.size); return ids.get(k); };
+    const E = new Map();
+    ts.forEach((t, f) => { const w = [weld(I[t]), weld(I[t + 1]), weld(I[t + 2])]; for (let e = 0; e < 3; e++) { const a = w[e], b = w[(e + 1) % 3], k = a < b ? a * 1e7 + b : b * 1e7 + a; (E.get(k) || E.set(k, []).get(k)).push(f); } });
+    const row = {};
+    for (const [name, P] of Object.entries(sets)) {
+      const N = ts.map((t) => { const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3; const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2]; const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], l = Math.hypot(...n) || 1; return n.map((v) => v / l); });
+      let s60 = 0, tot = 0;
+      for (const fs of E.values()) { if (fs.length !== 2) continue; tot++; const p = N[fs[0]], q = N[fs[1]]; if (p[0] * q[0] + p[1] * q[1] + p[2] * q[2] < 0.5) s60++; }
+      row[name] = +((100 * s60) / Math.max(tot, 1)).toFixed(1);
+    }
+    out[`${input.names[m]}#${m}`] = row;
+  }
+  return out;
+}
