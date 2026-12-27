@@ -493,7 +493,7 @@ let insideOn = false, litNow = {};
 let muscleTints = new Map();
 function tintsFor(id, titles) {
   const base = new THREE.Color(GROUP_COLOUR[id] || 0xff5a36).getHSL({}), out = new Map();
-  const steps = [[0, 0], [0.09, 0.1], [-0.08, -0.1], [0.17, 0.02]]; // hue, lightness
+  const steps = [[0, 0], [0.14, 0.08], [-0.13, -0.05], [0.27, 0.02]]; // hue, lightness: far enough apart to be told from one another under the skin
   titles.forEach((t, i) => { const [h, l] = steps[i % steps.length]; out.set(t, new THREE.Color().setHSL((base.h + h + 1) % 1, base.s, THREE.MathUtils.clamp(base.l + l, 0.35, 0.7))); });
   return out;
 }
@@ -536,7 +536,7 @@ function showInside(w = litNow) {
       const r = m.userData.rec;
       if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part));
       m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1;
-      if (m.visible) { const c = muscleTints.get(r.structure.title) || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36); paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind === 'muscle' ? 0.62 : 0.2));
+      if (m.visible) { const c = muscleTints.get(r.structure.title) || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36); paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind === 'muscle' ? 0.86 : 0.25)); // nearly the pure colour: the same as its dot, its line and its name
         // one muscle picked: the window in the skin stays that of its group, the same as before the tap; the other muscles in it go grey
         if (selMuscle && r.structure.title !== selMuscle.title) paintPiece(m, tmpTint2.set(0x8d8480)); }
     }
