@@ -499,7 +499,7 @@ const coveredOf = new Map();
 let throughTitles = new Set(); // muscles of the lit group that lie under another of them: drawn through it
 function tintsFor(id, titles) {
   const base = new THREE.Color(GROUP_COLOUR[id] || 0xff5a36).getHSL({}), out = new Map();
-  const steps = [[0, 0], [0.1, 0.13], [-0.1, -0.11], [0.2, 0.2]]; // hue, lightness: far enough apart to be told from one another under the skin
+  const steps = [[0, 0], [0.078, 0.12], [-0.078, -0.1], [0.156, 0.2]]; // hue, lightness: far enough apart to be told from one another under the skin
   titles.forEach((t, i) => { const [h, l] = steps[i % steps.length]; out.set(t, new THREE.Color().setHSL((base.h + h + 1) % 1, Math.max(base.s, 0.6), THREE.MathUtils.clamp(base.l + l, 0.4, 0.78))); });
   return out;
 }
@@ -544,10 +544,10 @@ function showInside(w = litNow) {
       m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1 && !rowFor(m)?.hide;
       if (m.visible) { const rid = rowId(m), own = muscleTints.get(rid), c = own || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36);
         // (a piece of a group shown by its muscles that has no dot: flesh, hardly tinted, so the named ones stand out)
-        paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind !== 'muscle' ? 0.25 : own || !muscleTints.size || partsShown ? 0.86 : 0.08));
+        paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind !== 'muscle' ? 0.25 : own || !muscleTints.size || partsShown ? (selMuscle && rid === selMuscle.title ? 0.95 : 0.7) : 0.08));
         if (r.kind === 'muscle' && !own && muscleTints.size && !partsShown) paintPiece(m, tmpTint2.multiplyScalar(0.72)); // (and darker: it must not pass for one of the named ones) // nearly the pure colour: the same as its dot, its line and its name
         // one muscle picked: the window in the skin stays that of its group, the same as before the tap; the other muscles in it go grey
-        if (selMuscle && rid !== selMuscle.title) paintPiece(m, tmpTint2.set(0x8d8480));
+        if (selMuscle && rid !== selMuscle.title) paintPiece(m, tmpTint2.set(0x5c6068).multiplyScalar(0.75)); // cool and dark: against warm skin it reads as switched off
         const thru = throughTitles.has(rid) && !(selMuscle && rid !== selMuscle.title);
         m.material = thru ? g.userData.through : g.userData.material; m.renderOrder = thru ? 0.2 : 0; }
     }
@@ -960,7 +960,7 @@ function startGather(id, side) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); $('gather').append(svg);
   $('pin').classList.add('wait'); // the name of the group comes when the lines have met
   gather.trunk = document.createElementNS('http://www.w3.org/2000/svg', 'path'); gather.trunk.style.stroke = colour; svg.append(gather.trunk);
-  gather.knot = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); gather.knot.setAttribute('r', '4'); gather.knot.style.fill = colour; svg.append(gather.knot);
+  gather.knot = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); gather.knot.setAttribute('r', '3'); gather.knot.style.fill = '#fff'; gather.knot.style.stroke = colour; gather.knot.style.strokeWidth = '1.5'; svg.append(gather.knot);
   gather.dots = list.map((m, i) => {
     const own = `#${muscleTints.get(m.title).getHexString()}`; // its own colour: on its flesh, its dot, its line and its name
     const el = document.createElement('div'); el.className = 'g-dot'; el.style.setProperty('--c', own);
@@ -969,7 +969,7 @@ function startGather(id, side) {
     for (const k of el.children) { k.addEventListener('pointerdown', (ev) => ev.stopPropagation()); k.addEventListener('click', (ev) => { ev.stopPropagation(); pickRow(m); }); }
     $('gather').append(el);
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); line.style.stroke = own; line.setAttribute('pathLength', '1'); svg.append(line);
-    const mark = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); mark.setAttribute('r', '5'); mark.setAttribute('class', 'mark'); mark.style.fill = own; svg.append(mark);
+    const mark = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); mark.setAttribute('r', '0'); mark.setAttribute('class', 'mark'); mark.style.fill = own; svg.append(mark);
     return { el, line, mark, at: m.at.clone(), cands: m.cands || [], n: null, seen: 1, turn: (i % 2 ? -1 : 1) * (1.1 + 0.35 * i), delay: i * 0.09 };
   });
   $('gather').append(svg); // over the names: a dot is never hidden under the name of its neighbour
@@ -1035,7 +1035,7 @@ function stepGather(now) {
   const hit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
   for (const d of [...gather.dots].sort((a, b) => a.y0 - b.y0)) {
     const lab = d.el.lastElementChild, w = d.w || (d.w = lab.offsetWidth || 90);
-    const x1 = gather.side > 0 ? d.x0 - 15 - w : d.x0 + 15, box = (y) => [x1 - 3, y - 13, x1 + w + 3, y + 13];
+    const x1 = gather.side > 0 ? d.x0 - 20 - w : d.x0 + 20, box = (y) => [x1 - 3, y - 13, x1 + w + 3, y + 13];
     let y = d.y0, moved = true, n = 0;
     while (moved && n++ < 12) {
       moved = false;
@@ -1050,7 +1050,7 @@ function stepGather(now) {
     const k = Math.min(1, Math.max(0, (t - SHOW - d.delay) / FLY)), e = k * k * (3 - 2 * k);
     latest = Math.max(latest, SHOW + d.delay + FLY);
     // a curve that leaves the muscle sideways and comes in to the meeting point level
-    const w = Math.abs(jx - d.x0) * 0.55, ax = d.x0 + side * w, bx = jx - side * w, u = 1 - e;
+    const w = Math.abs(jx - d.x0) * 0.4, ax = d.x0 + side * w, bx = jx - side * w, u = 1 - e;
     const x = u * u * u * d.x0 + 3 * u * u * e * ax + 3 * u * e * e * bx + e * e * e * jx;
     const y = u * u * u * d.y0 + 3 * u * u * e * d.y0 + 3 * u * e * e * jy + e * e * e * jy;
     d.line.setAttribute('d', `M${d.x0.toFixed(1)} ${d.y0.toFixed(1)}C${ax.toFixed(1)} ${d.y0.toFixed(1)} ${bx.toFixed(1)} ${jy.toFixed(1)} ${jx.toFixed(1)} ${jy.toFixed(1)}`);
