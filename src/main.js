@@ -740,7 +740,7 @@ function startGather(id, side) {
   // of one side (the two are the same muscles); and only what the trainer's table counts to this group, when that leaves a few
   let list = body.musclesIn(id, side || 1, 6);
   const mine = list.filter((m) => muscleOf(m.title)?.group === id);
-  list = (mine.length >= 2 ? mine : list).slice(0, 4);
+  list = (mine.length ? mine : list).slice(0, 4); // one muscle of its own (the deltoid): no dots, it is not a gathering
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
   gather.dots = list.map((m, i) => {
@@ -780,6 +780,11 @@ function stepGather(now, pinX, pinY) {
 function relight() {
   const w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
   const main = exercise ? Object.keys(w).find((id) => w[id] === 1) : selGroup;
+  if (GROUP_COLOUR[main]) {
+    // the one muscle picked inside the group: a neighbouring hue, lighter, so it stands apart from the rest of its group
+    const hsl = bodyUniforms.uHi2.value.set(GROUP_COLOUR[main]).getHSL({});
+    bodyUniforms.uHi2.value.setHSL((hsl.h + 0.11) % 1, Math.min(1, hsl.s * 1.1), Math.min(0.72, hsl.l + 0.16));
+  }
   if (GROUP_COLOUR[main]) { bodyUniforms.uHi.value.set(GROUP_COLOUR[main]); $('pin').firstElementChild.style.background = `#${GROUP_COLOUR[main].toString(16).padStart(6, '0')}`; }
   if (hoverGroup && !exercise && !w[hoverGroup]) w[hoverGroup] = 0.05;
   lightGroups(w);

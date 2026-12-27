@@ -19,6 +19,7 @@ export const bodyUniforms = {
   uIdle: { value: 1 },
   uW: { value: new Float32Array(N) }, // how strongly each group is lit, 0..1
   uHi: { value: new THREE.Color(0xff5a1f) },
+  uHi2: { value: new THREE.Color(0xffc23a) }, // the one muscle picked out inside a lit group: its own colour
   uCloth: { value: new THREE.Color(0x1d1f25) }, // gym wear
   uBand: { value: new THREE.Color(0x34373f) }, uStripe: { value: new THREE.Color(0xb9bcc4) }, // its waistband and side stripe
   uCav: { value: 1 }, // how strongly the grooves between the muscles are drawn
@@ -86,7 +87,7 @@ vec3 bodyIdle(vec3 p) {
 // The fibres are ridges of f(u): two sizes, each faded out as it gets smaller than a pixel (no shimmer from afar),
 // lighter and darker in colour, and tilting the normal so that the light runs along them.
 const MUSCLE_GLSL = /* glsl */ `
-uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
+uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uHi2; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
 varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
 float mK; vec2 mBump; float mRough; vec3 mSx; vec3 mSy; float hL; float hWave;
 float mHash(float i) { return fract(sin(i * 127.1) * 43758.5453); }
@@ -155,7 +156,7 @@ const MUSCLE_LIT = /* glsl */ `
     float lE = length(vec2(dFdx(vMs.w), dFdy(vMs.w)));
     float lIn = (lE > 0.000001 ? smoothstep(-hSoft, 0.005, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
     float lRim = 0.0;
-    hCol = mix(hCol, uHi, lIn * (1.0 - hL)); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.28, lIn); // the rest of its group stays, paler
+    hCol = mix(hCol, uHi2, lIn); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.5, lIn); // the rest of its group stays, paler
   }`;
 
 // The muscles are fitted a hair under the skin and here and there come through it by less than a millimetre.
