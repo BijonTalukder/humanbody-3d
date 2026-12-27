@@ -468,6 +468,9 @@ function makeFitted(which, buf, b) {
   g.userData.swell = 0.0012 / fitData.size; // 1.2 mm (more and they come through the skin in specks), in the units of the pieces
   g.name = `fit-${which}`;
   g.userData.material = material;
+  // the same look drawn over whatever is before it: for a muscle of the lit group that lies under another of them
+  // (rhomboid under trapezius), which would otherwise be named and never seen
+  g.userData.through = withBodyIdle(fittedLook(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: FIT_LOOK.roughness, metalness: 0, emissive: FIT_LOOK.glow, depthTest: false, depthWrite: false })), b.uniforms);
 
   g.visible = false;
   scene.add(g);
@@ -491,6 +494,8 @@ let fitDebug = false;
 let insideOn = false, litNow = {};
 /** The colours of the muscles of the chosen group, by title: shades around the colour of the group, well apart. */
 let muscleTints = new Map();
+const coveredOf = new Map();
+let throughTitles = new Set(); // muscles of the lit group that lie under another of them: drawn through it
 function tintsFor(id, titles) {
   const base = new THREE.Color(GROUP_COLOUR[id] || 0xff5a36).getHSL({}), out = new Map();
   const steps = [[0, 0], [0.14, 0.08], [-0.13, -0.05], [0.27, 0.02]]; // hue, lightness: far enough apart to be told from one another under the skin
@@ -538,7 +543,9 @@ function showInside(w = litNow) {
       m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1;
       if (m.visible) { const c = muscleTints.get(r.structure.title) || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36); paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind === 'muscle' ? 0.86 : 0.25)); // nearly the pure colour: the same as its dot, its line and its name
         // one muscle picked: the window in the skin stays that of its group, the same as before the tap; the other muscles in it go grey
-        if (selMuscle && r.structure.title !== selMuscle.title) paintPiece(m, tmpTint2.set(0x8d8480)); }
+        if (selMuscle && r.structure.title !== selMuscle.title) paintPiece(m, tmpTint2.set(0x8d8480));
+        const thru = throughTitles.has(r.structure.title) && !(selMuscle && r.structure.title !== selMuscle.title);
+        m.material = thru ? g.userData.through : g.userData.material; m.renderOrder = thru ? 0.2 : 0; }
     }
   }
   insideOn = any && !!fitThere[sex];
@@ -867,8 +874,47 @@ function groupMuscles(id, x = 1, most = 4) {
   let rows = [...by.values()].filter((e) => e.n > all / 16).sort((a, b) => b.n - a.n);
   const named = rows.filter((e) => !DEEP.test(e.title));
   if (named.length >= 2) rows = named;
-  return rows.slice(0, most)
-    .map((e) => ({ title: e.title, meshes: e.meshes, at: body.skinNear(id, e.c.divideScalar(e.n)) }));
+  const out = rows.slice(0, most).map((e) => ({ title: e.title, meshes: e.meshes, c: e.c.divideScalar(e.n), at: body.skinNear(id, e.c) }));
+  // Where each is seen, by looking in from the skin at points spread over it (each from the skin nearest to it).
+  // covered: at most of them another muscle of the group is met first; it is then drawn through the others.
+  // And its dot goes where it is the one seen: the place nearest its middle where no other muscle is in front of it,
+  // nor one drawn through it. Worked out once for a group and side.
+  const key = `${sex}/${id}/${x}`;
+  if (!coveredOf.has(key)) {
+    const all2 = out.flatMap((e) => e.meshes), ray = new THREE.Raycaster(), p = new THREE.Vector3(), found = new Map();
+    fit.updateMatrixWorld(true);
+    const ownerOf = (o) => out.find((e) => e.meshes.includes(o));
+    if (out.length > 1) {
+      for (const e of out) {
+        e.tries = [];
+        for (const m of e.meshes) {
+          const pos = m.geometry.attributes.position, step = Math.max(1, Math.floor(pos.count / 40));
+          for (let i = 0; i < pos.count; i += step) {
+            p.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+            const skin = body.skinNear(id, p); if (!skin) continue;
+            const dir = p.clone().sub(skin); if (dir.lengthSq() < 1e-8) continue; dir.normalize();
+            ray.set(skin.clone().addScaledVector(dir, -0.03), dir);
+            const hits = ray.intersectObjects(all2, false); if (!hits.length) continue;
+            e.tries.push({ skin, first: ownerOf(hits[0].object), all: new Set(hits.map((h) => ownerOf(h.object))), d: skin.distanceToSquared(e.c) });
+          }
+        }
+        e.covered = e.tries.length > 0 && e.tries.filter((t) => t.first !== e).length / e.tries.length > 0.5;
+      }
+      for (const e of out) {
+        const clear = e.tries.filter((t) => (e.covered ? true : t.first === e) && ![...t.all].some((o) => o !== e && o.covered));
+        // (the middle of where it is seen, not of the whole muscle: much of a large one may lie outside this group)
+        const from = clear.length ? clear : e.tries, mid = new THREE.Vector3();
+        for (const t of from) mid.add(t.skin);
+        mid.divideScalar(from.length || 1);
+        const best = from.reduce((a, b) => (a && a.skin.distanceToSquared(mid) <= b.skin.distanceToSquared(mid) ? a : b), null);
+        found.set(e.title, { covered: e.covered, at: best ? best.skin : null });
+        delete e.tries;
+      }
+    }
+    coveredOf.set(key, found);
+  }
+  for (const e of out) { const f = coveredOf.get(key).get(e.title); e.covered = !!f?.covered; if (f?.at) e.at = f.at.clone(); }
+  return out;
 }
 // A group is several muscles: when it is chosen, a dot starts on each of them, with its name, and they wind in
 // to the pin of the group, where they become one. So it is seen that the exercises listed are for all of them.
@@ -876,7 +922,7 @@ const gather = { t0: -1, dots: [] };
 let partsShown = null; // { id, parts (lowest first) } while the parts of a one-muscle group are coloured
 function startGather(id, side) {
   if (id && body && !fitThere[sex]) ensureFit().then((g) => { if (g && selGroup === id && !selMuscle) startGather(id, side); }); // its muscles are read from the anatomy pieces
-  $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; gather.side = 0; muscleTints = new Map(); $('pin').classList.remove('wait', 'pulse', 'lefty');
+  $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; gather.side = 0; muscleTints = new Map(); throughTitles = new Set(); $('pin').classList.remove('wait', 'pulse', 'lefty');
   if (!id || !body || lessMotion.matches) return;
   // One rule for every group and both bodies. A group the gym trains in parts (chest: upper, mid, lower) shows those
   // parts first; a tap on one then says which muscle it is. Any other group shows its own muscles, read from the anatomy
@@ -894,6 +940,7 @@ function startGather(id, side) {
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
   muscleTints = tintsFor(id, list.map((m) => m.title));
+  throughTitles = new Set(list.filter((m) => m.covered).map((m) => m.title));
   showInside();
   relight();
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); $('gather').append(svg);
@@ -1182,7 +1229,9 @@ window.addEventListener('pointerup', (e) => {
       aim(e);
       const skinHit = raycaster.intersectObject(body.mesh, false)[0]?.point;
       if (own.length) {
-        const hit = raycaster.intersectObjects(own.flatMap((x) => x.meshes), false)[0];
+        const hits = raycaster.intersectObjects(own.flatMap((x) => x.meshes), false);
+        // what is drawn through the others is what the eye sees there, so it is what the tap means
+        const hit = hits.find((h) => throughTitles.has(h.object.userData.rec.structure.title)) || hits[0];
         const got = hit ? own.find((x) => x.meshes.includes(hit.object)) : skinHit ? own.reduce((p, q) => (p.at.distanceToSquared(skinHit) < q.at.distanceToSquared(skinHit) ? p : q)) : null;
         if (got) m = { id: 0, title: got.title, part: '', side: g.side > 0 ? 'Left' : 'Right', kind: 'muscle' };
       } else m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height); // (the pieces are not loaded yet)
@@ -1478,7 +1527,7 @@ const dev = (window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween, skinOp
   muscleAt(x, y) { return body && view === 'body' ? body.pickMuscle(renderer, camera, x, y, window.innerWidth, window.innerHeight) : null; },
   /** Lights one muscle on the skin (an id of muscleAt; `whole`: with the other heads or parts of that muscle), or none. */
   lightMuscle(id, whole = false) { return body ? body.lightMuscle(id, whole) : null; },
-  scene, camera, renderer, controls, structures, records, fitBase, select, selectGroup, setView, openExercise, idle, demoState,
+  scene, camera, renderer, controls, structures, records, fitBase, select, selectGroup, groupMuscles, coveredOf, setView, openExercise, idle, demoState,
   get sex() { return sex; }, get selected() { return selected; }, get view() { return view; }, get group() { return selGroup; },
   get exercises() { return exercises; }, get exercise() { return exercise; }, get ready() { return ready; }, get body() { return body; },
 });
