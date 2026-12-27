@@ -436,6 +436,7 @@ const fitLook = {
   uMuscle: { value: new THREE.Color(FIT_LOOK.muscle) }, uTendon: { value: new THREE.Color(FIT_LOOK.tendon) },
   uEdge: { value: new THREE.Color(FIT_LOOK.edge) }, uEdgeWidth: { value: FIT_LOOK.edgeWidth },
   uSweep: { value: new THREE.Vector2(-1, 0) }, // the light that runs along the lit muscles: where it is, 0..1 along each piece, and how bright
+  uPuff: { value: 0 }, // how far a belly swells into the gaps round it, metres (as far as the room under the skin allows). Off: along the crumpled normals of the pieces a swell came out rough
   uFlex: { value: new THREE.Vector2(0, 0) }, // x: how tensed the lit muscles are, 0..1 (they swell and brighten); y: the swell at 1, in the units of the pieces
 };
 /**
@@ -445,7 +446,7 @@ const fitLook = {
 function fittedLook(m) {
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, fitLook);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; uniform vec2 uFlex; varying float vUnder; varying float vTone; varying vec4 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\ntransformed += normalize(objectNormal) * (uFlex.x * uFlex.y * (1.0 - aTone));');
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; attribute float aRoom; uniform vec2 uFlex; uniform float uPuff; varying float vUnder; varying float vTone; varying vec4 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\n// a belly swells a little into the gaps round it (the figure the pieces come from is slim; a gym body has them packed), never past the skin: at most the room under it less half a millimetre\ntransformed += normalize(objectNormal) * (min(uPuff * (1.0 - aTone), max(aRoom * 0.0255 - 0.0005, 0.0)) + uFlex.x * uFlex.y * (1.0 - aTone));');
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec4 vTint; uniform vec2 uFlex; uniform vec2 uSweep; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint.rgb : uMuscle, uTendon, vTone * 0.55);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)

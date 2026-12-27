@@ -1100,9 +1100,10 @@ export function armWeights(P, input, L, gate = 'near') {
 //   u16 x, y, z per vertex: (world - origin) / size * 65535; x is counted from the other end ((1 - x)) in
 //       meshes whose own matrix mirrors, so that their triangles keep facing outwards (src/fitted.js)
 //   u8 armX, armY per vertex: aArm of the idle motion
-export const FIT_MAGIC = 0x31463348;
+export const FIT_MAGIC = 0x31463348; // 'H3F1': positions and arm weights
+export const FIT_MAGIC2 = 0x32463348; // 'H3F2': the same, then one byte a vertex: how far under the skin it lies, in 0.1 mm (0..25.5 mm)
 /** keep: per mesh, whether it goes into the file; mirrored: per mesh, whether its matrix mirrors. */
-export function encodeFit(P, start, keep, mirrored, arm) {
+export function encodeFit(P, start, keep, mirrored, arm, room = null) {
   let meshes = 0, verts = 0;
   const lo = [9, 9, 9], hi = [-9, -9, -9];
   for (let m = 0; m < start.length - 1; m++) {
@@ -1111,11 +1112,11 @@ export function encodeFit(P, start, keep, mirrored, arm) {
     for (let i = start[m]; i < start[m + 1]; i++) for (let k = 0; k < 3; k++) { const v = P[i * 3 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
   }
   const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1.0001;
-  const head = 28 + meshes * 4, buf = new ArrayBuffer(head + verts * 6 + verts * 2), dv = new DataView(buf);
-  dv.setUint32(0, FIT_MAGIC, true); dv.setUint32(4, meshes, true); dv.setUint32(8, verts, true);
+  const head = 28 + meshes * 4, buf = new ArrayBuffer(head + verts * 6 + verts * 2 + (room ? verts : 0)), dv = new DataView(buf);
+  dv.setUint32(0, room ? FIT_MAGIC2 : FIT_MAGIC, true); dv.setUint32(4, meshes, true); dv.setUint32(8, verts, true);
   dv.setFloat32(12, lo[0], true); dv.setFloat32(16, lo[1], true); dv.setFloat32(20, lo[2], true); dv.setFloat32(24, size, true);
   const o = [dv.getFloat32(12, true), dv.getFloat32(16, true), dv.getFloat32(20, true)], sz = dv.getFloat32(24, true);
-  const q = new Uint16Array(buf, head, verts * 3), a = new Uint8Array(buf, head + verts * 6, verts * 2);
+  const q = new Uint16Array(buf, head, verts * 3), a = new Uint8Array(buf, head + verts * 6, verts * 2), rm = room ? new Uint8Array(buf, head + verts * 8, verts) : null;
   let at = 0, k = 0;
   for (let m = 0; m < start.length - 1; m++) {
     if (!keep[m]) continue;
@@ -1126,6 +1127,7 @@ export function encodeFit(P, start, keep, mirrored, arm) {
       q[at * 3 + 1] = Math.round(clamp((P[i * 3 + 1] - o[1]) / sz, 0, 1) * 65535);
       q[at * 3 + 2] = Math.round(clamp((P[i * 3 + 2] - o[2]) / sz, 0, 1) * 65535);
       a[at * 2] = arm[i * 2]; a[at * 2 + 1] = arm[i * 2 + 1];
+      if (rm) rm[at] = Math.round(clamp(room[i] * 10000, 0, 255));
     }
   }
   return buf;

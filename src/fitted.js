@@ -2,20 +2,22 @@
 // reads the file and builds one mesh per muscle piece, in the order and with the names of the model.
 import * as THREE from 'three';
 
-const MAGIC = 0x31463348; // 'H3F1'
+const MAGIC = 0x31463348, MAGIC2 = 0x32463348; // 'H3F1'; 'H3F2' has, after the arm weights, one byte a vertex: how far under the skin it lies, in 0.1 mm
 /** Skin that is this near solid hides what is under it: below it a muscle is left out (pieces here, pixels in the material). */
 export const UNDER = 0.02;
 
 /** { meshes, verts, origin, size, counts, pos (Uint16), arm (Uint8) } of a baked file. */
 export function decodeFit(buf) {
   const dv = new DataView(buf);
-  if (dv.getUint32(0, true) !== MAGIC) throw new Error('not a fit file');
+  const magic = dv.getUint32(0, true), v2 = magic === MAGIC2;
+  if (magic !== MAGIC && !v2) throw new Error('not a fit file');
   const meshes = dv.getUint32(4, true), verts = dv.getUint32(8, true), head = 28 + meshes * 4;
-  if (buf.byteLength !== head + verts * 8) throw new Error('fit file is cut short');
+  if (buf.byteLength !== head + verts * (v2 ? 9 : 8)) throw new Error('fit file is cut short');
   return {
     meshes, verts,
     origin: [dv.getFloat32(12, true), dv.getFloat32(16, true), dv.getFloat32(20, true)], size: dv.getFloat32(24, true),
     counts: new Uint32Array(buf, 28, meshes), pos: new Uint16Array(buf, head, verts * 3), arm: new Uint8Array(buf, head + verts * 6, verts * 2),
+    room: v2 ? new Uint8Array(buf, head + verts * 8, verts) : null,
   };
 }
 
@@ -79,6 +81,8 @@ export function buildFitted(fit, pieces, fadeAt = null) {
     geo.setIndex(p.index);
     geo.setAttribute('position', new THREE.BufferAttribute(fit.pos.subarray(at * 3, (at + n) * 3), 3, true));
     geo.setAttribute('aArm', new THREE.BufferAttribute(fit.arm.subarray(at * 2, (at + n) * 2), 2, true));
+    // how far under the skin each vertex lies (0..25.5 mm as 0..1): the material may swell a piece by at most that
+    geo.setAttribute('aRoom', new THREE.BufferAttribute(fit.room ? fit.room.subarray(at, at + n) : new Uint8Array(n), 1, true));
     let seen = 1;
     if (fadeAt) {
       const under = new Uint8Array(n), k = s / 65535;

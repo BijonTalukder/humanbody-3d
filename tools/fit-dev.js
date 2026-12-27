@@ -211,9 +211,12 @@ export async function bake(h, sex, opt = {}) {
   const fitMs = Math.round(performance.now() - t); t = performance.now();
   const arm = fit.armWeights(r.pos, input, input.to);
   const armMs = Math.round(performance.now() - t);
-  const buf = fit.encodeFit(r.pos, input.start, input.muscular, input.mirrored, arm);
-  Object.assign(D, { r, arm, buf });
   const m = fit.measure(r.pos, input.skin, 0.04); D.m = m;
+  // the room under the skin of every vertex: the lesser of the two measures (the nearest skin vertex and its normal; the field, which knows the folds)
+  const S = (D.sdf ||= fit.skinSdf(input.skin, 0.003)), room = new Float32Array(m.d.length);
+  for (let i = 0; i < room.length; i++) room[i] = Math.max(0, -Math.max(m.d[i], S.at(r.pos[i * 3], r.pos[i * 3 + 1], r.pos[i * 3 + 2])));
+  const buf = fit.encodeFit(r.pos, input.start, input.muscular, input.mirrored, arm, room);
+  Object.assign(D, { r, arm, buf, room });
   const rep = report(input, m.d, (k) => input.muscular[k]);
   const res = await fetch(`${new URL('/save', import.meta.url).href}?name=${sex}.fit.bin`, { method: 'POST', body: buf });
   if (!res.ok) throw new Error(`the file was not written: ${res.status}`);
