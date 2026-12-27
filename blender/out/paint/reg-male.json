@@ -1,0 +1,304 @@
+{
+ "sex": "male",
+ "cleanLoad": [],
+ "at1": {
+  "v": 1,
+  "now": "100",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "",
+  "chips": 0,
+  "group": null,
+  "uSkin": 1,
+  "uMuscle": 0,
+  "requests": 0,
+  "transparent": false,
+  "fit": ""
+ },
+ "calls1": {
+  "calls": 10,
+  "tris": 119612
+ },
+ "click1": {
+  "v": 1,
+  "now": "100",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1004,
+   263,
+   1062,
+   638
+  ],
+  "panel": [
+   1076,
+   14,
+   1426,
+   886
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 1,
+  "uMuscle": 0,
+  "requests": 0,
+  "transparent": false,
+  "fit": ""
+ },
+ "dragStart": {
+  "v": 0.75,
+  "now": "75",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 1,
+  "uMuscle": 0.25,
+  "requests": 0,
+  "transparent": false,
+  "fit": ""
+ },
+ "at05": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 1,
+  "uMuscle": 0.5,
+  "requests": 0,
+  "transparent": false,
+  "fit": ""
+ },
+ "calls05": {
+  "calls": 10,
+  "tris": 119612
+ },
+ "muscleAtChest": {
+  "id": 529,
+  "title": "Pectoralis major",
+  "part": "Sternocostal head of pectoralis major muscle",
+  "side": "Right",
+  "kind": "muscle"
+ },
+ "click05": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1004,
+   263,
+   1062,
+   638
+  ],
+  "panel": [
+   1076,
+   14,
+   1426,
+   886
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 1,
+  "uMuscle": 0.5,
+  "requests": 0,
+  "transparent": false,
+  "fit": ""
+ },
+ "chip": "Upper4",
+ "at0panel": {
+  "v": 0,
+  "now": "0",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1004,
+   263,
+   1062,
+   638
+  ],
+  "panel": [
+   1076,
+   14,
+   1426,
+   886
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 1,
+  "uMuscle": 1,
+  "requests": 0,
+  "transparent": false,
+  "fit": ""
+ },
+ "calls0": {
+  "calls": 10,
+  "tris": 119612
+ },
+ "byCall": {
+  "v": 0.3,
+  "now": "30",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 1,
+  "uMuscle": 0.7,
+  "requests": 0,
+  "transparent": false,
+  "fit": ""
+ },
+ "tone": "Tone: Grey",
+ "keyHome": 1,
+ "musclesView": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": false,
+  "rect": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 1,
+  "uMuscle": 0.5,
+  "requests": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "backToBody": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 1,
+  "uMuscle": 0.5,
+  "requests": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "phoneTouch": {
+  "v": 0.35,
+  "now": "35",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   330,
+   235,
+   382,
+   610
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 1,
+  "uMuscle": 0.65,
+  "requests": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "phoneTap": {
+  "v": 0.35,
+  "now": "35",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   330,
+   62,
+   382,
+   347
+  ],
+  "panel": [
+   8,
+   397,
+   382,
+   836
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 1,
+  "uMuscle": 0.65,
+  "requests": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "phonePanelDrag": {
+  "v": 0,
+  "now": "0",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   330,
+   62,
+   382,
+   347
+  ],
+  "panel": [
+   8,
+   397,
+   382,
+   836
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 1,
+  "uMuscle": 1,
+  "requests": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "log": []
+}

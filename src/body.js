@@ -3,9 +3,16 @@
 import * as THREE from 'three';
 import { BODIES } from './bodies.js';
 import { GROUPS } from './groups.js';
+import { decodePaint } from './paint.js';
 
 const N = GROUPS.length + 1; // 0 = no group (head, hands, feet)
 const INDEX = Object.fromEntries(GROUPS.map((g, i) => [g.id, i + 1]));
+
+// The look of the muscles (uMuscle = 1). Colours are those of the surface itself; the light makes them lighter.
+//   fibre: how much lighter and darker the fibres make the colour; bump: how deep they are for the light;
+//   rough: roughness of the flesh (the tendons are a little rougher); groove: how dark the line between two muscles is.
+export const MUSCLE_LOOK = { muscle: 0xb46a58, tendon: 0xd9b6a2, shade: 0x8a3a2c, glow: 0x1c0806, fibre: 0.4, bump: 1.0, rough: 0.5, groove: 0.5 };
+const CAP = 0.02; // metres: the border distances of the paint run up to here (tools/paint-dev.js)
 
 export const bodyUniforms = {
   uTime: { value: 0 },
@@ -18,13 +25,19 @@ export const bodyUniforms = {
   uPart: { value: new THREE.Vector3(0, -1, 2) }, // one part of a group picked out: group index (0: none), from, to (of aPart)
   uSkin: { value: 1 }, // how solid the skin is where it fades (aFade), 0..1
   uLift: { value: 0 }, // see-through skin: metres the wear is drawn nearer the eye than it lies (see `lift` below)
+  // The muscle look, painted on the skin itself (models/new/<sex>.paint.bin, src/paint.js): 0 the skin, 1 the muscles.
+  uMuscle: { value: 0 },
+  uMCol: { value: new THREE.Color(MUSCLE_LOOK.muscle) }, uMTendon: { value: new THREE.Color(MUSCLE_LOOK.tendon) },
+  uMShade: { value: new THREE.Color(MUSCLE_LOOK.shade) }, uMGlow: { value: new THREE.Color(MUSCLE_LOOK.glow) },
+  uMLook: { value: new THREE.Vector4(MUSCLE_LOOK.fibre, MUSCLE_LOOK.bump, MUSCLE_LOOK.rough, MUSCLE_LOOK.groove) },
+  uMLit: { value: 0 }, // 1 while one muscle is lit (lightMuscle): its measure is in aMs.w
 };
 
 const GLSL = /* glsl */ `
-attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear; attribute float aFade;
+attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear; attribute float aFade; attribute vec4 aMs; attribute vec2 aMu;
 uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart; uniform float uLift;
 uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck;
-varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn; varying float vFade;
+varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn; varying float vFade; varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
 invariant gl_Position; // the skin is drawn twice when it is see-through (depth, then colour): both have to land on the same depth
 vec3 rotX(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(d.x, k * d.y - s * d.z, s * d.y + k * d.z); }
 vec3 rotZ(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(k * d.x - s * d.y, s * d.x + k * d.y, d.z); }
@@ -60,12 +73,96 @@ vec3 bodyIdle(vec3 p) {
   return p;
 }`;
 
+// ---- The muscle look on the skin. Everything it does is inside `if (mK > 0.0)`: with the slider at "Skin" the
+// surface is computed exactly as it was before there was any paint.
+//   vMs.xyz: the distance to the nearest border between two muscles, three times, each with a sign that is one bit
+//            of the muscle's colour (0..7, no two muscles that meet have the same). Between two vertices that lie in
+//            different muscles at least one of the three changes sign, so the smallest of their absolute values is
+//            zero exactly on the border, inside the triangle, and the border is a thin smooth line. (One distance
+//            without a sign never reaches zero between two vertices: it would give beads along the mesh edges.)
+//   vMs.w:   the same for the one muscle that is lit: positive inside it, negative outside.
+//   vMu.x:   the stripe coordinate, metres across the fibres; vMu.y: tendon, 0..1.
+// The fibres are ridges of f(u): two sizes, each faded out as it gets smaller than a pixel (no shimmer from afar),
+// lighter and darker in colour, and tilting the normal so that the light runs along them.
+const MUSCLE_GLSL = /* glsl */ `
+uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
+varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
+float mK; vec2 mBump; float mRough; vec3 mSx; vec3 mSy;
+float mHash(float i) { return fract(sin(i * 127.1) * 43758.5453); }
+// a row of ridges of uneven height, the crest not in the middle: x counts ridges; returns height 0..1 and its slope
+vec2 mRidge(float x) {
+  float i = floor(x), f = x - i, a = 0.45 + 0.55 * mHash(i), c = 0.3 + 0.4 * mHash(i + 71.0);
+  float t = f < c ? f / c : (1.0 - f) / (1.0 - c);
+  return vec2(a * t * t * (3.0 - 2.0 * t), a * 6.0 * t * (1.0 - t) * (f < c ? 1.0 / c : -1.0 / (1.0 - c)));
+}
+// smooth noise in space, 0..1 (the fibres are not ruled lines: they waver a little and are not equally marked everywhere)
+float mNoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float n = dot(i, vec3(1.0, 57.0, 113.0));
+  vec4 a = fract(sin(vec4(n, n + 1.0, n + 57.0, n + 58.0)) * 43758.5453), b = fract(sin(vec4(n + 113.0, n + 114.0, n + 170.0, n + 171.0)) * 43758.5453);
+  vec4 m = mix(a, b, f.z); vec2 q = mix(m.xy, m.zw, f.y);
+  return mix(q.x, q.y, f.x);
+}`;
+const MUSCLE_COLOUR = /* glsl */ `
+  mK = uMuscle * uPaint * vFade * (1.0 - hCloth); mBump = vec2(0.0); mRough = 0.5;
+  vec3 mAbs = abs(vMs.xyz);
+  float mD = min(mAbs.x, min(mAbs.y, mAbs.z)) * ${CAP.toFixed(3)}; // metres to the nearest border
+  vec2 mDu = vec2(dFdx(vMu.x), dFdy(vMu.x));
+  mSx = dFdx(vViewPosition); mSy = dFdy(vViewPosition);
+  if (mK > 0.0) {
+    float mPx = max(length(mSx), length(mSy)); // metres a pixel covers
+    float mFw = length(mDu); // of u
+    float mT = smoothstep(0.1, 0.9, vMu.y);
+    const float P1 = 0.00105, P2 = 0.0041;
+    // each size is gone before a ridge of it is as small as two and a half pixels; a third, coarse one (bundles) is left for the whole figure
+    const float P3 = 0.014;
+    float k1 = 1.0 - smoothstep(0.14, 0.4, mFw / P1), k2 = 1.0 - smoothstep(0.14, 0.4, mFw / P2), k3 = 1.0 - smoothstep(0.14, 0.4, mFw / P3);
+    float mU = vMu.x + 0.0007 * (mNoise(vRest * 95.0) - 0.5) * k2;
+    vec2 r1 = mRidge(mU / P1), r2 = mRidge(mU / P2 + 13.7);
+    float mS = (1.0 - 0.75 * mT) * (0.55 + 0.9 * mNoise(vRest * 38.0)); // tendon: nearly smooth
+    mS *= smoothstep(0.0012, 0.006, mD); // u starts anew in every muscle: no fibres in the triangles that cross a border
+    vec2 r3 = mRidge(vMu.x / P3 + 5.3);
+    float mH = k1 * 0.5 * (r1.x - 0.36) + k2 * 0.5 * (r2.x - 0.36) + k3 * 0.22 * (r3.x - 0.36);
+    mBump = (k1 * 0.00008 * r1.y / P1 + k2 * 0.00026 * r2.y / P2 + k3 * 0.0003 * r3.y / P3) * mDu * (uMLook.y * mS * mK);
+    vec3 mC = mix(uMCol, uMTendon, mT) * (1.0 + uMLook.x * mS * mH);
+    // between two muscles: a dark line that is soft towards the bellies, and beside it the pale edge of the sheath
+    float mGw = max(0.0008, 0.9 * mPx), mEw = max(0.0028, 2.0 * mPx);
+    float mGroove = 1.0 - smoothstep(0.2 * mGw, mGw, mD), mEdge = 1.0 - smoothstep(mGw, mGw + mEw, mD);
+    // ... drawn in full where the sculpt has a groove (vCav > 0), faintly where two muscles meet on a smooth surface
+    float mCut = mix(0.5, 1.0, smoothstep(-0.3, 0.5, vCav));
+    mC = mix(mC, uMTendon * 0.92, 0.3 * mEdge * (1.0 - mT) * mCut);
+    mC *= 1.0 - uMLook.w * mGroove * min(1.0, 0.002 / mGw) * (1.0 - 0.8 * mT) * mCut;
+    float mBelly = smoothstep(0.0, 0.011, mD);
+    mC *= mix(mix(1.0, 0.74, mCut), 1.0, mBelly * (2.0 - mBelly)); // a belly is fullest in its middle, and falls away to the line
+    mRough = uMLook.z + 0.12 * mT - 0.1 * mS * mH;
+    diffuseColor.rgb = mix(diffuseColor.rgb, mC, mK);
+  }`;
+const MUSCLE_NORMAL = /* glsl */ `
+  if (mK > 0.0) {
+    // the fibres tilt the normal (as a height map would: the slope of the ridges times how u runs on the screen)
+    vec3 mR1 = cross(-mSy, normal), mR2 = cross(normal, -mSx);
+    float mDet = dot(-mSx, mR1);
+    normal = normalize(abs(mDet) * normal - sign(mDet) * (mBump.x * mR1 + mBump.y * mR2));
+    // flesh turning away from the eye goes deeper and redder, not grey
+    float mFace = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+    diffuseColor.rgb *= mix(vec3(1.0), mix(uMShade / max(uMCol, vec3(0.001)), vec3(1.0), smoothstep(0.0, 0.85, mFace)), mK);
+  }`;
+// one muscle lit (lightMuscle): the colour and the line of a lit group, by the measure in vMs.w
+const MUSCLE_LIT = /* glsl */ `
+  if (uMLit > 0.5) {
+    float lE = length(vec2(dFdx(vMs.w), dFdy(vMs.w)));
+    float lIn = (lE > 0.000001 ? smoothstep(-0.7, 0.7, vMs.w / lE) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
+    float lLine = lE > 0.000001 ? (1.0 - smoothstep(hPx * 0.6, hPx * 1.25 + 0.35, abs(vMs.w) / lE)) * vFade * (1.0 - hCloth) : 0.0;
+    hCol = mix(hCol, uHi, lIn); hAmt = max(hAmt, 0.94 * lIn); hLine = max(hLine, lLine);
+  }`;
+
 // The muscles are fitted a hair under the skin and here and there come through it by less than a millimetre.
 // Under see-through skin that is nothing, but on the black wear it is a bright dot. So the wear's depth (not its
 // place on the screen) is drawn a little nearer the eye while the skin is see-through.
 const LIFT = 'mvPosition.xyz -= normalize(mvPosition.xyz) * (uLift * aCloth);';
 function landmarkUniforms(L) {
   return {
+    uPaint: { value: 0 }, // 1 once this body has its muscle paint
     uS: { value: new THREE.Vector3(...L.S) },
     uE: { value: new THREE.Vector3(...L.E) },
     uChest: { value: new THREE.Vector4(L.trunk[2] - 0.02, L.trunk[3], -0.03, L.S[0] * 0.85) },
@@ -105,7 +202,7 @@ function material(own, source) {
         `vFa = aFa; vFb = aFb;
          vWa = aFa * vec4(uW[int(aGa.x + 0.5)], uW[int(aGa.y + 0.5)], uW[int(aGa.z + 0.5)], uW[int(aGa.w + 0.5)]);
          vWb = aFb * vec4(uW[int(aGb.x + 0.5)], uW[int(aGb.y + 0.5)], uW[int(aGb.z + 0.5)], uW[int(aGb.w + 0.5)]);
-         vCav = aCav; vCloth = aCloth; vWear = aWear; vFade = aFade; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
+         vCav = aCav; vCloth = aCloth; vWear = aWear; vFade = aFade; vMs = aMs; vMu = aMu; vRest = position; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
          vec4 mvPosition = vec4( transformed, 1.0 );
          vec4 idleWorld = modelMatrix * mvPosition;
          idleWorld.xyz = bodyIdle( idleWorld.xyz );
@@ -114,7 +211,7 @@ function material(own, source) {
          gl_Position = projectionMatrix * mvPosition;`,
       );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform vec3 uBand; uniform vec3 uStripe; varying vec2 vWear; uniform float uCav; uniform vec3 uPart; uniform float uSkin; varying float vFade; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform vec3 uBand; uniform vec3 uStripe; varying vec2 vWear; uniform float uCav; uniform vec3 uPart; uniform float uSkin; varying float vFade; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;\n' + MUSCLE_GLSL)
       // Every group has one of eight channels, no two neighbours the same. A channel holds how much of its group
       // is here: 1 inside, falling to 0 across the border. The strongest channel is the group of this pixel,
       // which gives a flat fill with a sharp edge, and where the two strongest are level the border is drawn:
@@ -124,6 +221,7 @@ function material(own, source) {
   hCloth = smoothstep(0.5 - hCw, 0.5 + hCw, vCloth); // gym wear: a dark matte cloth; a lit muscle is coloured over it
   vec2 hTw = fwidth(vWear) + 0.0001, hTr = smoothstep(0.5 - hTw, 0.5 + hTw, vWear); // x: waistband, y: side stripe
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(mix(uCloth, uBand, hTr.x), uStripe, hTr.y), hCloth);
+  ${MUSCLE_COLOUR}
   float hF[8] = float[8](vFa.x, vFa.y, vFa.z, vFa.w, vFb.x, vFb.y, vFb.z, vFb.w);
   float hW[8] = float[8](vWa.x, vWa.y, vWa.z, vWa.w, vWb.x, vWb.y, vWb.z, vWb.w);
   int hI = 0, hJ = 0; float hA = -1.0, hB = -1.0;
@@ -148,6 +246,7 @@ function material(own, source) {
   hAmt = hHover > 0.5 ? 0.0 : min(0.94, hWt * 2.4) * (1.0 - 0.66 * pRest * (1.0 - hCloth));
   hCol = mix(vec3(1.0, 0.72, 0.16), uHi, smoothstep(0.5, 0.9, hWt)); // helpers amber, the main muscle red-orange
   hCol = mix(hCol, vec3(0.5, 0.46, 0.45), 0.66 * pRest * hCloth);
+  ${MUSCLE_LIT}
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol, hAmt);
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
   diffuseColor.rgb *= 1.0 + uCav * (0.22 * max(-vCav, 0.0) - 0.62 * max(vCav, 0.0)) * (1.0 - 0.45 * hAmt);
@@ -155,8 +254,9 @@ function material(own, source) {
   // see-through skin (only when the material blends): head end of the neck, hands, feet and the wear stay solid,
   // and a muscle that is lit keeps enough of its colour to be seen over what is under the skin
   diffuseColor.a = max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), max(hAmt * 0.62, hLine * 0.82));`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * hAmt * 0.12;');
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);\n  if (mK > 0.0) roughnessFactor = mix(roughnessFactor, mRough, mK);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${MUSCLE_NORMAL}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * hAmt * 0.12;\n  if (mK > 0.0) totalEmissiveRadiance += uMGlow * mK;`);
   };
   return m;
 }
@@ -209,16 +309,19 @@ function dressHead(o, own, skin) {
 function pickMaterial(own) {
   return new THREE.ShaderMaterial({
     uniforms: { ...bodyUniforms, ...own },
-    vertexShader: `${GLSL}
-      flat varying vec2 vId;
+    // (only the attributes it uses are declared: with all of the skin's the program has more than the 16 a driver must allow)
+    vertexShader: `${GLSL.replace(/attribute float aGroup;[^\n]*\n/, 'attribute float aGroup; attribute vec2 aArm; attribute float aCav;\n')}
+      attribute float aMid;
+      flat varying vec3 vId;
       void main() {
         vCav = aCav; vCloth = 0.0; vWear = vec2(0.0);
-        vId = vec2(aGroup, position.x < 0.0 ? 0.0 : 1.0);
+        vId = vec3(aGroup, position.x < 0.0 ? 0.0 : 1.0, aMid);
         vec4 world = modelMatrix * vec4(position, 1.0);
         world.xyz = bodyIdle(world.xyz);
         gl_Position = projectionMatrix * viewMatrix * world;
       }`,
-    fragmentShader: `flat varying vec2 vId; void main() { gl_FragColor = vec4(floor(vId.x + 0.5) / 255.0, vId.y, 0.0, 1.0); }`,
+    // r: the group. g: the side of the body (bit 7) and the high bits of the muscle. b: the low byte of the muscle.
+    fragmentShader: `flat varying vec3 vId; void main() { float m = floor(vId.z + 0.5), hi = floor(m / 256.0); gl_FragColor = vec4(floor(vId.x + 0.5) / 255.0, (vId.y * 128.0 + hi) / 255.0, (m - hi * 256.0) / 255.0, 1.0); }`,
   });
 }
 const pickTarget = new THREE.WebGLRenderTarget(1, 1);
@@ -467,11 +570,12 @@ function fadeMask(L, headGeo) {
 /** Loads the sculpt of one sex: { mesh, height, groupAt(hit), boxOf(group, x) }. */
 export async function loadBody(sex, loader) {
   const B = BODIES[sex], L = B.landmarks;
-  const [gltf, bytes, baked, bakedSoft] = await Promise.all([
+  const [gltf, bytes, baked, bakedSoft, bakedPaint] = await Promise.all([
     loader.loadAsync(B.file),
     fetch(B.groups).then((r) => r.arrayBuffer()),
     fetch(B.groups.replace('.groups.', '.relief.')).then((r) => (r.ok ? r.arrayBuffer() : null), () => null),
     fetch(B.groups.replace('.groups.', '.soft.')).then((r) => (r.ok ? r.arrayBuffer() : null), () => null),
+    fetch(B.groups.replace('.groups.', '.paint.')).then((r) => (r.ok ? r.arrayBuffer() : null), () => null),
   ]);
   let src; const extras = [];
   gltf.scene.updateMatrixWorld(true);
@@ -764,7 +868,85 @@ export async function loadBody(sex, loader) {
   const fadeW = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) fadeW[i] = fadeAt(pos.getX(i), pos.getY(i), pos.getZ(i));
   geo.setAttribute('aFade', new THREE.BufferAttribute(fadeW, 1));
+  // The muscle paint (src/paint.js). aMs and aMu are what the look is drawn from (MUSCLE_GLSL), aMid is the muscle
+  // of a vertex for picking: none where the skin stays skin (head, hands, feet) and on the wear.
+  const ms = new Float32Array(pos.count * 4).fill(-1), mu = new Float32Array(pos.count * 2), mid = new Float32Array(pos.count);
+  geo.setAttribute('aMs', new THREE.BufferAttribute(ms, 4));
+  geo.setAttribute('aMu', new THREE.BufferAttribute(mu, 2));
+  geo.setAttribute('aMid', new THREE.BufferAttribute(mid, 1));
+  let paint = null, lit = null;
+  const setPaint = (buf) => {
+    paint = null; own.uPaint.value = 0; mid.fill(0);
+    try {
+      if (!buf) throw new Error(`no muscle paint for the ${sex} body (${B.groups.replace('.groups.', '.paint.')}): the slider cannot show its muscles`);
+      paint = decodePaint(buf, pos.array, pos.count);
+    } catch (err) { console.error(err); geo.attributes.aMid.needsUpdate = true; return false; }
+    const { id, u, dist, tendon, names, unit } = paint;
+    for (let i = 0; i < pos.count; i++) {
+      const d = Math.max(dist[i], 1) / 255, c = names[id[i]].c;
+      ms[i * 4] = c & 1 ? d : -d; ms[i * 4 + 1] = c & 2 ? d : -d; ms[i * 4 + 2] = c & 4 ? d : -d; ms[i * 4 + 3] = -1;
+      mu[i * 2] = u[i] * unit; mu[i * 2 + 1] = tendon[i] / 255;
+      mid[i] = fadeW[i] > 0.5 && cloth[i] < 0.5 ? id[i] : 0;
+    }
+    for (const a of ['aMs', 'aMu', 'aMid']) geo.attributes[a].needsUpdate = true;
+    own.uPaint.value = 1; lit = null; bodyUniforms.uMLit.value = 0;
+    return true;
+  };
+  setPaint(bakedPaint);
+  const named = (id) => { const e = paint.names[id]; return { id, title: e.t, part: e.p || '', side: e.s || '', kind: e.k }; };
+  const sample = (renderer, camera, x, y, w, h) => {
+    pickCamera.copy(camera, false);
+    const v = camera.view?.enabled ? camera.view : null;
+    pickCamera.setViewOffset(w, h, (v ? v.offsetX : 0) + x, (v ? v.offsetY : 0) + y, 1, 1);
+    const target = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
+    renderer.getClearColor(clear);
+    const veil = depth.visible;
+    mesh.material = picking; head.visible = false; depth.visible = false;
+    renderer.setRenderTarget(pickTarget);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear();
+    renderer.render(mesh, pickCamera);
+    renderer.readRenderTargetPixels(pickTarget, 0, 0, 1, 1, pixel);
+    mesh.material = drawn; head.visible = true; depth.visible = veil;
+    renderer.setRenderTarget(target);
+    renderer.setClearColor(clear, alpha);
+    return pixel[3] > 0;
+  };
   return {
+    setPaint, get paint() { return paint; },
+    /**
+     * The muscle at a point of the canvas (as `pick`): { id, title, part, side, kind } or null on the wear, the head,
+     * the hands and the feet, and where no muscle lies near under the skin. title and part are what parseName gives
+     * (muscleOf(title, part)); id is what lightMuscle takes.
+     */
+    pickMuscle(renderer, camera, x, y, w, h) {
+      if (!paint || !sample(renderer, camera, x, y, w, h)) return null;
+      const id = (pixel[1] & 127) * 256 + pixel[2];
+      return id && id < paint.names.length ? named(id) : null;
+    },
+    /** What an id of the paint is: { id, title, part, side, kind }. */
+    muscleName: (id) => (paint && id > 0 && id < paint.names.length ? named(id) : null),
+    /**
+     * Lights one muscle on the skin, or none (null). `whole`: with the other heads and parts of the same muscle.
+     * The measure of that muscle goes into aMs.w: the border distance of the paint, positive inside the muscle and
+     * negative outside, so its edge is the same thin line as the border drawn between the muscles.
+     */
+    lightMuscle(id, whole = false) {
+      if (!paint || !id || id >= paint.names.length) id = 0;
+      const key = id ? `${id}|${whole}` : null;
+      if (key === lit) return id ? named(id) : null;
+      lit = key;
+      bodyUniforms.uMLit.value = id ? 1 : 0;
+      if (paint) {
+        const names = paint.names, m = id ? names[id].m : 0;
+        for (let i = 0; i < pos.count; i++) {
+          const v = mid[i], on = id && v && (whole ? names[v].m === m : v === id);
+          ms[i * 4 + 3] = id ? (on ? 1 : -1) * Math.max(paint.dist[i], 1) / 255 : -1;
+        }
+        geo.attributes.aMs.needsUpdate = true;
+      }
+      return id ? named(id) : null;
+    },
     mesh, head, skin: own.skin || null, fadeAt,
     height: B.height,
     uniforms: own, // where this body's joints are, for what moves with it (withBodyIdle)
@@ -782,22 +964,7 @@ export async function loadBody(sex, loader) {
     },
     /** The group at a point of the canvas (CSS pixels from its top left, of w x h): { id, side } or null. */
     pick(renderer, camera, x, y, w, h) {
-      pickCamera.copy(camera, false);
-      const v = camera.view?.enabled ? camera.view : null;
-      pickCamera.setViewOffset(w, h, (v ? v.offsetX : 0) + x, (v ? v.offsetY : 0) + y, 1, 1);
-      const target = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
-      renderer.getClearColor(clear);
-      const veil = depth.visible;
-      mesh.material = picking; head.visible = false; depth.visible = false;
-      renderer.setRenderTarget(pickTarget);
-      renderer.setClearColor(0x000000, 0);
-      renderer.clear();
-      renderer.render(mesh, pickCamera);
-      renderer.readRenderTargetPixels(pickTarget, 0, 0, 1, 1, pixel);
-      mesh.material = drawn; head.visible = true; depth.visible = veil;
-      renderer.setRenderTarget(target);
-      renderer.setClearColor(clear, alpha);
-      const g = pixel[3] ? pixel[0] : 0;
+      const g = sample(renderer, camera, x, y, w, h) ? pixel[0] : 0;
       return g && g < N ? { id: GROUPS[g - 1].id, side: pixel[1] > 127 ? 1 : -1 } : null;
     },
     /** Where a group lies; on the side of x when its two halves are apart (an arm, a leg). */

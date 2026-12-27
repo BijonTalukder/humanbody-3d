@@ -475,30 +475,35 @@ async function loadFitted(which) {
   return makeFitted(which, buf, b);
 }
 const fitThere = {}; // sex -> the group, once it is loaded
+// The slider no longer fades the skin over these pieces: it turns the skin itself into the muscle look (body.js:
+// uMuscle, painted from models/new/<sex>.paint.bin). The fitted pieces are the source of that paint (tools/paint-dev.js)
+// and are only loaded and drawn for comparison, after __h3d.fittedDebug(true).
+let fitDebug = false;
 function syncFitted() {
-  const want = view === 'body' && skinAlpha < 1;
+  const want = fitDebug && view === 'body' && skinAlpha < 1;
   if (want && !fits[sex] && bodies[sex]) {
     const which = sex;
     fits[which] = loadFitted(which).catch((err) => { console.error(err); fits[which] = null; return null; });
   }
-  for (const k in fits) fits[k]?.then((g) => { fitThere[k] = g; if (g) g.visible = view === 'body' && k === sex && skinAlpha < 1; applySkin(); });
+  for (const k in fits) fits[k]?.then((g) => { fitThere[k] = g; if (g) g.visible = fitDebug && view === 'body' && k === sex && skinAlpha < 1; applySkin(); });
   applySkin();
-  return fits[sex] || Promise.resolve(null);
+  return (fitDebug && fits[sex]) || Promise.resolve(null);
 }
-/** Puts the fade on the body that is shown. Its skin stays solid until its muscles are there: no hollow figure. */
+/** Puts the slider's value on the body that is shown: how much of the muscle look its skin has. */
 function applySkin() {
-  const there = !!fitThere[sex];
-  if (body && view === 'body') body.fade(there ? skinAlpha : 1);
+  const there = fitDebug && !!fitThere[sex];
+  bodyUniforms.uMuscle.value = fitDebug ? 0 : 1 - skinAlpha;
+  if (body && view === 'body') body.fade(there ? skinAlpha : 1); // (debug: see-through skin over the fitted pieces, once they are there)
   const el = $('skin-slider');
-  el.classList.toggle('busy', view === 'body' && skinAlpha < 1 && !there && !!fits[sex]);
+  el.classList.toggle('busy', fitDebug && view === 'body' && skinAlpha < 1 && !there && !!fits[sex]);
   el.style.setProperty('--v', skinAlpha.toFixed(4));
   el.setAttribute('aria-valuenow', Math.round(skinAlpha * 100));
   el.setAttribute('aria-valuetext', skinAlpha > 0.98 ? 'Skin' : skinAlpha < 0.02 ? 'Muscles' : `Skin ${Math.round(skinAlpha * 100)}%`);
 }
-/** Fades the skin of the body (0: gone, 1: solid) so the muscles under it show. Resolves when they are there. */
+/** The slider: 1 is the skin, 0 the muscle look, between them a blend. Resolves once it shows. */
 function skinOpacity(v) {
   skinAlpha = THREE.MathUtils.clamp(+v || 0, 0, 1);
-  if (skinAlpha > 0.985) skinAlpha = 1; else if (skinAlpha < 0.015) skinAlpha = 0; // the ends of the slider: the plain skin (drawn in one pass), the muscles
+  if (skinAlpha > 0.985) skinAlpha = 1; else if (skinAlpha < 0.015) skinAlpha = 0; // the ends of the slider: the plain skin, the muscles
   return syncFitted().then(() => skinAlpha);
 }
 // The slider at the right edge: skin at the top, muscles at the bottom. Nothing is kept between visits.
@@ -1086,12 +1091,21 @@ renderer.setAnimationLoop(frame);
 const dev = (window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween, skinOpacity, hold: null, fits, fitLook,
   /** Shows a fit that is not baked yet (an ArrayBuffer in the file's format) in place of the file's. */
   async setFitted(which, buf) {
+    fitDebug = true;
     const old = await fits[which];
     if (old) { old.traverse((o) => o.isMesh && o.geometry.dispose()); old.removeFromParent(); }
     await (loading ||= loadAll());
     fits[which] = Promise.resolve(makeFitted(which, buf, await bodies[which]));
     return syncFitted();
   },
+  /** The fitted anatomy pieces under a see-through skin, as the slider showed them before the skin was painted (comparison only). */
+  fittedDebug(on = true) { fitDebug = !!on; return syncFitted(); },
+  /** The fitted pieces of a body, loaded but not shown (the bake of the paint reads them: tools/paint-dev.js). */
+  fittedOf(which) { return (fits[which] ||= loadFitted(which)); },
+  /** The muscle under a point of the canvas (CSS pixels): { id, title, part, side, kind, name } or null (wear, head, hands, feet). */
+  muscleAt(x, y) { return body && view === 'body' ? body.pickMuscle(renderer, camera, x, y, window.innerWidth, window.innerHeight) : null; },
+  /** Lights one muscle on the skin (an id of muscleAt; `whole`: with the other heads or parts of that muscle), or none. */
+  lightMuscle(id, whole = false) { return body ? body.lightMuscle(id, whole) : null; },
   scene, camera, renderer, controls, structures, records, fitBase, select, selectGroup, setView, openExercise, idle, demoState,
   get sex() { return sex; }, get selected() { return selected; }, get view() { return view; }, get group() { return selGroup; },
   get exercises() { return exercises; }, get exercise() { return exercise; }, get ready() { return ready; }, get body() { return body; },

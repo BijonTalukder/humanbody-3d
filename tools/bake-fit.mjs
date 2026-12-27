@@ -28,7 +28,7 @@ createServer(async (req, res) => {
   try {
     if (req.method === 'POST' && url.pathname === '/save') {
       const name = url.searchParams.get('name') || '';
-      if (!/^(male|female)\.fit\.(bin|json)$/.test(name)) { res.statusCode = 400; return res.end('bad name'); }
+      if (!/^(male|female)\.(fit|paint)\.(bin|json)$/.test(name)) { res.statusCode = 400; return res.end('bad name'); }
       const parts = [];
       for await (const c of req) parts.push(c);
       const body = Buffer.concat(parts);
