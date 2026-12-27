@@ -159,6 +159,7 @@ const MUSCLE_LIT = /* glsl */ `
   if (uMLit > 0.5) {
     float lE = length(vec2(dFdx(vMs.w), dFdy(vMs.w)));
     float lIn = (lE > 0.000001 ? smoothstep(-hSoft, 0.005, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
+    lIn *= 0.16 + 0.84 * smoothstep(0.0, 0.7, vMs.w); // deepening from its border inwards, as a lit group does (vMs.w: 1 is 2 cm inside)
     float lRim = 0.0;
     hCol = mix(hCol, uHi2, lIn); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.5 * (1.0 - uIn), lIn); // the rest of its group stays, paler
   }`;
