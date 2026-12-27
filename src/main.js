@@ -434,6 +434,7 @@ const FIT_LOOK = {
 const fitLook = {
   uMuscle: { value: new THREE.Color(FIT_LOOK.muscle) }, uTendon: { value: new THREE.Color(FIT_LOOK.tendon) },
   uEdge: { value: new THREE.Color(FIT_LOOK.edge) }, uEdgeWidth: { value: FIT_LOOK.edgeWidth },
+  uSweep: { value: new THREE.Vector2(-1, 0) }, // the light that runs along the lit muscles: where it is, 0..1 along each piece, and how bright
   uFlex: { value: new THREE.Vector2(0, 0) }, // x: how tensed the lit muscles are, 0..1 (they swell and brighten); y: the swell at 1, in the units of the pieces
 };
 /**
@@ -443,11 +444,11 @@ const fitLook = {
 function fittedLook(m) {
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, fitLook);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec3 aTint; uniform vec2 uFlex; varying float vUnder; varying float vTone; varying vec3 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\ntransformed += normalize(objectNormal) * (uFlex.x * uFlex.y * (1.0 - aTone));');
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec3 vTint; uniform vec2 uFlex; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; uniform vec2 uFlex; varying float vUnder; varying float vTone; varying vec4 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\ntransformed += normalize(objectNormal) * (uFlex.x * uFlex.y * (1.0 - aTone));');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec4 vTint; uniform vec2 uFlex; uniform vec2 uSweep; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint : uMuscle, uTendon, vTone);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * (0.38 * uFlex.x * (1.0 - vTone));')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint.rgb : uMuscle, uTendon, vTone);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * (0.38 * uFlex.x * (1.0 - vTone));\n  float fitRun = (vTint.a - uSweep.x) / 0.085;\n  totalEmissiveRadiance += mix(diffuseColor.rgb, vec3(1.0), 0.15) * (uSweep.y * exp(-fitRun * fitRun) * (1.0 - vTone)); /* the light that runs along the muscle */')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   float fitFace = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
   diffuseColor.rgb *= mix(uEdge / max(uMuscle, vec3(0.001)), vec3(1.0), smoothstep(0.0, uEdgeWidth, fitFace));`);
@@ -464,7 +465,7 @@ function makeFitted(which, buf, b) {
   });
   const fitData = decodeFit(buf);
   const g = buildFitted(fitData, pieces, b.fadeAt);
-  g.userData.swell = 0.0022 / fitData.size; // 2.2 mm, in the units of the pieces
+  g.userData.swell = 0.0012 / fitData.size; // 1.2 mm (more and they come through the skin in specks), in the units of the pieces
   g.name = `fit-${which}`;
   g.userData.material = material;
 
@@ -504,9 +505,22 @@ function paintPiece(m, c) {
   m.userData.tintHex = hex;
   const geo = m.geometry, n = geo.attributes.position.count;
   let a = geo.attributes.aTint;
-  if (!a) geo.setAttribute('aTint', (a = new THREE.BufferAttribute(new Uint8Array(n * 3), 3, true)));
+  if (!a) {
+    geo.setAttribute('aTint', (a = new THREE.BufferAttribute(new Uint8Array(n * 4), 4, true)));
+    // the fourth: how far along the piece each vertex lies, 0..1, for the light that runs through it (its long axis:
+    // the direction in which its points are spread most, found from a sample of them)
+    const P = geo.attributes.position, v = new THREE.Vector3(), mean = new THREE.Vector3(), step = Math.max(1, Math.floor(n / 400)), pts = [];
+    for (let i = 0; i < n; i += step) { pts.push(v.fromBufferAttribute(P, i).clone()); mean.add(v); }
+    mean.divideScalar(pts.length);
+    const axis = new THREE.Vector3(0.3, 1, 0.2).normalize(), acc = new THREE.Vector3();
+    for (let it = 0; it < 14; it++) { acc.set(0, 0, 0); for (const q of pts) { v.copy(q).sub(mean); acc.addScaledVector(v, v.dot(axis)); } if (acc.lengthSq() > 0) axis.copy(acc).normalize(); }
+    if (axis.y < 0) axis.negate(); // from the top down
+    let lo = Infinity, hi = -Infinity; const t = new Float32Array(n);
+    for (let i = 0; i < n; i++) { t[i] = v.fromBufferAttribute(P, i).sub(mean).dot(axis); if (t[i] < lo) lo = t[i]; if (t[i] > hi) hi = t[i]; }
+    for (let i = 0; i < n; i++) a.array[i * 4 + 3] = Math.round(255 * (1 - (t[i] - lo) / Math.max(hi - lo, 1e-9)));
+  }
   const r = Math.max(1, Math.round(c.r * 255)), g = Math.round(c.g * 255), b = Math.round(c.b * 255);
-  for (let i = 0, d = a.array; i < d.length; i += 3) { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
+  for (let i = 0, d = a.array; i < d.length; i += 4) { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
   a.needsUpdate = true;
 }
 function showInside(w = litNow) {
@@ -830,6 +844,7 @@ function ensureFit() {
  * what is named, what is coloured and what a tap picks are one thing, on both bodies. Largest first, at most `most`:
  * [{ title, at (on the skin, in the world), meshes }]. On the side of x.
  */
+const DEEP = /sartorius|omohyoid|scalen|tibialis posterior|pectineus|transvers|intermedius|multifid|hallucis|digitorum longus|profundus|minimus|brevis|platysma|splenius|minor\b|pollicis|popliteus|plantaris|quadratus|rotator|semispinalis|spinalis/i;
 function groupMuscles(id, x = 1, most = 4) {
   const fit = fitThere[sex];
   if (!fit || !body) return [];
@@ -846,7 +861,12 @@ function groupMuscles(id, x = 1, most = 4) {
     let e = by.get(r.structure.title); if (!e) by.set(r.structure.title, (e = { title: r.structure.title, n: 0, c: new THREE.Vector3(), meshes: [] }));
     e.c.addScaledVector(c, pos.count); e.n += pos.count; all += pos.count; e.meshes.push(m);
   }
-  return [...by.values()].filter((e) => e.n > all / 16).sort((a, b) => b.n - a.n).slice(0, most)
+  // largest first; but what lies deep or is not trained by name (the deep finger and toe flexors, transversus, ...)
+  // gives way to what a trainer points at, when that leaves at least two
+  let rows = [...by.values()].filter((e) => e.n > all / 16).sort((a, b) => b.n - a.n);
+  const named = rows.filter((e) => !DEEP.test(e.title));
+  if (named.length >= 2) rows = named;
+  return rows.slice(0, most)
     .map((e) => ({ title: e.title, meshes: e.meshes, at: body.skinNear(id, e.c.divideScalar(e.n)) }));
 }
 // A group is several muscles: when it is chosen, a dot starts on each of them, with its name, and they wind in
@@ -954,11 +974,16 @@ const litFade = { k: 0, to: 0, held: null };
 // The lit muscles tense: two beats as they come (a flex, as if shown off), then a slow breath while they stay lit.
 const flex = { t0: -1 };
 function stepFlex(now) {
-  const u = fitLook.uFlex.value, g = fitThere[sex];
+  const u = fitLook.uFlex.value, w = fitLook.uSweep.value, g = fitThere[sex];
   u.y = g ? g.userData.swell : 0;
-  if (!insideOn || lessMotion.matches || flex.t0 < 0) { u.x = 0; return; }
+  if (!insideOn || lessMotion.matches || flex.t0 < 0) { u.x = 0; w.y = 0; return; }
   const t = (now - flex.t0) / 1000 - 0.55; // after the skin has opened
   const beat = (at, len) => { const k = (t - at) / len; return k > 0 && k < 1 ? Math.sin(Math.PI * k) ** 2 : 0; };
+  // a light runs down each muscle as it comes, and again every few seconds while it stays lit
+  const run = t < 0 ? -1 : t < 1 ? t : ((t - 1) % 3.4) - 2.4, k = run >= 0 && run <= 1 ? run : -1;
+  w.set(k < 0 ? -1 : -0.15 + 1.3 * k, k < 0 ? 0 : 0.6 * Math.sin(Math.PI * k) ** 0.6);
+  const d = exercise ? demoState() : null;
+  if (d && d.active && d.duration > 0) { u.x = 0.9 * Math.sin(Math.PI * ((d.time % d.duration) / d.duration)) ** 2; return; } // an exercise is shown: the muscles tense with each rep of it
   u.x = Math.max(beat(0, 0.5), 0.75 * beat(0.6, 0.5)) + (t > 1.4 ? 0.1 * (0.5 - 0.5 * Math.cos((t - 1.4) * 1.7)) * Math.min(1, (t - 1.4) / 1.5) : 0);
 }
 function stepLit(dt) {
