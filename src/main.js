@@ -1028,7 +1028,17 @@ function stepGather(now) {
   // ... but on the screen, and clear of the panel
   const right = window.innerWidth - (document.body.classList.contains('has-panel') && window.innerWidth > 700 ? 380 : 0) - 150, left = 150;
   let lx = edge + side * 96; lx = Math.min(right, Math.max(left, lx));
-  const jx = lx - side * 44, jy = my;
+  let jx = lx - side * 44, jy = my, ly = my;
+  // Zoomed in, there may be no room beside the muscles: the meeting point would fall among the dots and the lines
+  // run back across them. Then the lines go up instead (down, if there is no room above), and the name sits there.
+  const lo2 = Math.min(...gather.dots.map((d) => d.y0)), hi2 = Math.max(...gather.dots.map((d) => d.y0));
+  const up = side > 0 ? jx < hi + 30 : jx > lo - 30;
+  if (up) {
+    jx = Math.min(right, Math.max(left, mx));
+    const above = lo2 - 64 > 120;
+    jy = above ? lo2 - 64 : Math.min(window.innerHeight - 90, hi2 + 64);
+    lx = jx; ly = jy + (above ? -40 : 40);
+  }
   // Each name sits right beside its own dot, on the side away from the lines; one that would lie on another name or on
   // another dot is moved down until it is clear (by their real boxes on the screen).
   const placed = [], shown = gather.dots.filter((d) => d.seen > 0.5);
@@ -1050,10 +1060,12 @@ function stepGather(now) {
     const k = Math.min(1, Math.max(0, (t - SHOW - d.delay) / FLY)), e = k * k * (3 - 2 * k);
     latest = Math.max(latest, SHOW + d.delay + FLY);
     // a curve that leaves the muscle sideways and comes in to the meeting point level
-    const w = Math.abs(jx - d.x0) * 0.4, ax = d.x0 + side * w, bx = jx - side * w, u = 1 - e;
+    const u = 1 - e; let ax, ay, bx, by;
+    if (up) { const h = (jy - d.y0) * 0.4; ax = d.x0; ay = d.y0 + h; bx = jx; by = jy - h; } // leaves upwards, comes in upright
+    else { const w = Math.abs(jx - d.x0) * 0.4; ax = d.x0 + side * w; ay = d.y0; bx = jx - side * w; by = jy; }
     const x = u * u * u * d.x0 + 3 * u * u * e * ax + 3 * u * e * e * bx + e * e * e * jx;
-    const y = u * u * u * d.y0 + 3 * u * u * e * d.y0 + 3 * u * e * e * jy + e * e * e * jy;
-    d.line.setAttribute('d', `M${d.x0.toFixed(1)} ${d.y0.toFixed(1)}C${ax.toFixed(1)} ${d.y0.toFixed(1)} ${bx.toFixed(1)} ${jy.toFixed(1)} ${jx.toFixed(1)} ${jy.toFixed(1)}`);
+    const y = u * u * u * d.y0 + 3 * u * u * e * ay + 3 * u * e * e * by + e * e * e * jy;
+    d.line.setAttribute('d', `M${d.x0.toFixed(1)} ${d.y0.toFixed(1)}C${ax.toFixed(1)} ${ay.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)} ${jx.toFixed(1)} ${jy.toFixed(1)}`);
     d.line.style.strokeDashoffset = (1 - e).toFixed(4); d.line.style.opacity = k > 0 ? 0.9 * d.seen : 0;
     const back = k >= 1; // landed: the dot is back on its muscle, at the far end of its line
     d.el.style.transform = `translate(${(back ? d.x0 : x).toFixed(1)}px, ${(back ? d.y0 : y).toFixed(1)}px)`;
@@ -1065,13 +1077,13 @@ function stepGather(now) {
     if (back) landed++;
   }
   const q = Math.min(1, Math.max(0, (t - latest) / TRUNK));
-  gather.trunk.setAttribute('d', `M${jx.toFixed(1)} ${jy.toFixed(1)}L${(jx + (lx - jx) * q).toFixed(1)} ${jy.toFixed(1)}`);
+  gather.trunk.setAttribute('d', `M${jx.toFixed(1)} ${jy.toFixed(1)}L${(jx + (lx - jx) * q).toFixed(1)} ${(jy + (ly - jy) * q).toFixed(1)}`);
   gather.trunk.style.opacity = landed === gather.dots.length ? 0.9 : 0;
   gather.knot.setAttribute('cx', jx.toFixed(1)); gather.knot.setAttribute('cy', jy.toFixed(1)); gather.knot.style.opacity = landed ? 1 : 0;
   $('pin').classList.toggle('wait', q < 1);
   $('pin').classList.toggle('lefty', side < 0);
   $('pin').classList.toggle('pulse', q >= 1 && t < latest + TRUNK + 0.5);
-  return [lx, jy];
+  return [lx, ly];
 }
 // What is lit comes and goes gradually (bodyUniforms.uLitK): nothing snaps on or off. Going out, the old groups stay
 // lit while they fade, and are only then let go.
