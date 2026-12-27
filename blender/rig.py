@@ -281,7 +281,7 @@ def warmup(rig, fps=30, name='warmup'):
     sh = {s: (rig.data.bones[f'shoulder.{s}'].tail_local - rig.data.bones[f'shoulder.{s}'].head_local).length for s in 'LR'}
 
     # the moves, one after another: (frames, function of 0..1 -> pose); a pose holds
-    #   up / back: how far the tip of each shoulder goes up / back (m); tilt: the head to his right (+) or left, deg;
+    #   up / back: how far the tip of each shoulder goes up / back (m); tilt: the head tipped to his left (+, the top of it to +x) or right, deg;
     #   breath: 0 out .. 1 in
     def shrug(h):  # up in 40 %, held 15 %, down, slower, in 45 %; h: how high (each one a little different)
         def f(t):
@@ -299,7 +299,7 @@ def warmup(rig, fps=30, name='warmup'):
             b = -0.034 * math.cos(p) * k * direction
             return {'up': (u, u), 'back': (b, b), 'breath': 0.5 * (math.sin(p) + 1) * k}
         return f
-    def tilt(t):  # to his right, held, across to the left, held, back to the middle
+    def tilt(t):  # to his left, held, across to the right, held, back to the middle
         return {'tilt': 22 * (ease(t / 0.2) - 2 * ease((t - 0.3) / 0.4) + ease((t - 0.8) / 0.2)),
                 'breath': 0.15 * (1 - math.cos(2 * math.pi * t))}
     def rest(t):

@@ -9,6 +9,7 @@ import { bodyUniforms, colourParts, lightGroups, lightPart, loadBody, setBodyTon
 import { buildFitted, decodeFit, UNDER } from './fitted.js';
 import { exercisesFor, muscleOf } from './muscles.js';
 import { SHOWN } from './shown.js';
+import { warmupAt } from './warmup.js';
 import { equipmentLabel, groupsOf, listFor, loadExercises, weightsFor } from './workouts.js';
 import { ROLE_COLORS, demoState, setDemoPlaying, setDemoSpeed, showDemo, stopDemo, updateDemo } from './demo.js';
 
@@ -1632,6 +1633,21 @@ window.addEventListener('resize', onResize);
 onResize();
 applyLook();
 
+// The figure on the home screen, him or her, warms up all the time (src/warmup.js), turned or not, the pointer on it
+// or not (picking follows the motion on the GPU); once a muscle is chosen it eases out, and back in from where it
+// stopped when the choice is let go. Only in the Body view: the anatomy views keep their own idle motion.
+const warm = { t: 0, k: 0 };
+function stepWarmup(dt) {
+  const want = view === 'body' && !selected && !selGroup ? 1 : 0;
+  warm.k += (want - warm.k) * Math.min(1, dt * (want < warm.k ? 4 : 0.8));
+  if (warm.k > 0.002) warm.t += dt;
+  // checks hold the figure still (dev.hold), at rest unless they name a moment of the warm-up (hold.warm, seconds)
+  if (dev.hold) warm.k = dev.hold.warm === undefined ? 0 : 1;
+  const w = warmupAt(dev.hold?.warm ?? warm.t, BODIES[sex].landmarks, bodyUniforms.uGird.value);
+  bodyUniforms.uGird.value.multiplyScalar(warm.k);
+  bodyUniforms.uWarm.value.set(warm.k, w.breath, w.tilt * warm.k);
+}
+
 const timer = new THREE.Timer();
 timer.connect(document);
 const pinPos = new THREE.Vector3();
@@ -1648,6 +1664,7 @@ function frame() {
   stepLit(dt);
   stepFlex(performance.now());
   bodyUniforms.uIdle.value = idle.uIdle.value;
+  stepWarmup(dt);
   if (tween.active) {
     tween.t = Math.min(1, tween.t + dt / tween.dur);
     const k = 1 - Math.pow(1 - tween.t, 3);

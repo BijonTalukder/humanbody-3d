@@ -17,6 +17,11 @@ const CAP = 0.02; // metres: the border distances of the paint run up to here (t
 export const bodyUniforms = {
   uTime: { value: 0 },
   uIdle: { value: 1 },
+  // the warm-up (src/warmup.js): how far each shoulder turns up and back about the joint at the top of the breastbone
+  // (rad: left up, left back, right up, right back), and x: how much the warm-up has the body instead of the idle
+  // motion's swing and look round, y: its breath 0..1, z: the head tipped to his left (rad: the top of it to +x; - to his right)
+  uGird: { value: new THREE.Vector4() },
+  uWarm: { value: new THREE.Vector3() },
   uW: { value: new Float32Array(N) }, // how strongly each group is lit, 0..1
   uHi: { value: new THREE.Color(0xff5a1f) },
   uHi2: { value: new THREE.Color(0xffc23a) }, // the one muscle picked out inside a lit group: its own colour
@@ -43,39 +48,66 @@ export const bodyUniforms = {
 const GLSL = /* glsl */ `
 attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear; attribute vec2 aFade; /* x: where the skin fades; y: depth inside what is lit (lightDepth) */ attribute vec4 aMs; attribute vec2 aMu;
 uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart; uniform float uLift;
-uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck;
+uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck; uniform vec4 uGird; uniform vec3 uWarm;
 varying float vLd;
 varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn; varying float vFade; varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
 invariant gl_Position; // the skin is drawn twice when it is see-through (depth, then colour): both have to land on the same depth
 vec3 rotX(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(d.x, k * d.y - s * d.z, s * d.y + k * d.z); }
 vec3 rotZ(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(k * d.x - s * d.y, s * d.x + k * d.y, d.z); }
+vec3 rotY(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(k * d.x + s * d.z, d.y, -s * d.x + k * d.z); }
+// How much of the trunk goes with the shoulder as it is shrugged or rolled (the arm itself, aArm.x, goes wholly):
+// in front from nothing at the breastbone to all of it at the shoulder, the upper chest only partly; behind, the
+// shoulder blade, from a little off the spine down to its lower corner; on top the trapezius, but not the neck.
+// By position at rest, so skin, the pieces under it and picking all agree (blender/rig.py: warmup does the same
+// with the shoulder bones).
+float girdle(vec3 p) {
+  float ax = abs(p.x);
+  float front = smoothstep(-0.03, 0.03, p.z - uS.z);
+  float lat = mix(smoothstep(0.03, 0.12, ax), smoothstep(0.015, 0.16, ax), front);
+  float lo = mix(smoothstep(uChest.x - 0.08, uChest.y - 0.06, p.y), smoothstep(uChest.x - 0.04, uChest.y - 0.02, p.y), front);
+  float neck = smoothstep(uNeck.x - 0.03, uNeck.x + 0.05, p.y) * (1.0 - smoothstep(0.06, 0.13, ax));
+  return lat * lo * (1.0 - neck);
+}
 vec3 bodyIdle(vec3 p) {
   float side = p.x < 0.0 ? -1.0 : 1.0;
   vec3 S = vec3(uS.x * side, uS.yz), E = vec3(uE.x * side, uE.yz);
+  float calm = 1.0 - uWarm.x; // the warm-up takes the place of the idle swing and look round
+  // warm-up: the shoulder turns about the top of the breastbone, up (about z) and back (about y); the arm hangs on,
+  // taking back most of the shoulder's turn about its own joint, so it swings a little as a loose arm does
+  vec2 g2 = side > 0.0 ? uGird.xy : uGird.zw;
+  if (uWarm.x > 0.0) {
+    vec3 C = vec3(0.03 * side, uChest.y + 0.02, uS.z + 0.01);
+    float g = max(aArm.x, girdle(p));
+    p = rotY(rotZ(p, S, -0.85 * side * g2.x * aArm.x), S, -0.85 * side * g2.y * aArm.x);
+    p = rotY(rotZ(p, C, side * g2.x * g), C, side * g2.y * g);
+  }
   // arms: the elbow bends a little and lets go again, the arm swings from the shoulder, each side in its
   // own time, like someone loosening up between sets
   float ph = uTime * 0.85 + side * 0.9;
-  p = rotX(p, E, -(0.15 + 0.15 * sin(ph + 1.1)) * aArm.y * uIdle);
-  p = rotX(p, S, 0.085 * sin(ph) * aArm.x * uIdle);
-  p = rotZ(p, S, side * 0.045 * (0.5 + 0.5 * sin(uTime * 0.6 + side)) * aArm.x * uIdle);
-  // breathing: the ribcage widens forward, shoulders and head ride up
-  float trunk = (1.0 - aArm.x) * uIdle;
-  float e = 0.5 + 0.5 * sin(uTime * 1.5);
+  p = rotX(p, E, -(0.15 + 0.15 * sin(ph + 1.1)) * aArm.y * uIdle * calm);
+  p = rotX(p, S, 0.085 * sin(ph) * aArm.x * uIdle * calm);
+  p = rotZ(p, S, side * 0.045 * (0.5 + 0.5 * sin(uTime * 0.6 + side)) * aArm.x * uIdle * calm);
+  // breathing: the ribcage widens forward, shoulders and head ride up (in the warm-up's time while it plays)
+  float live = max(uIdle, uWarm.x); // (the warm-up goes on while the idle motion is calmed for the pointer)
+  float trunk = (1.0 - aArm.x) * live;
+  float e = mix(0.5 + 0.5 * sin(uTime * 1.5), uWarm.y, uWarm.x);
   float wy = smoothstep(uChest.x - 0.14, uChest.x + 0.05, p.y) * (1.0 - smoothstep(uChest.y, uChest.y + 0.09, p.y));
   float wx = 1.0 - smoothstep(uChest.w * 0.85, uChest.w * 1.25, abs(p.x));
   float w = wy * wx * trunk;
   p.z = uChest.z + (p.z - uChest.z) * (1.0 + 0.045 * e * w);
   p.x *= 1.0 + 0.012 * e * w;
-  p.y += 0.005 * e * smoothstep(uChest.x - 0.05, uChest.y, p.y) * uIdle;
+  p.y += 0.005 * e * smoothstep(uChest.x - 0.05, uChest.y, p.y) * live;
   // head and neck: a slow look left and right, a slight nod
   float inNeck = 1.0 - smoothstep(uNeck.y - 0.05, uNeck.y + 0.01, p.y);
   float hw = smoothstep(uNeck.x, uNeck.y, p.y) * (1.0 - inNeck * smoothstep(uNeck.w, uNeck.w * 1.6, abs(p.x))) * trunk;
-  float yaw = (0.2 * sin(uTime * 0.37) + 0.07 * sin(uTime * 0.83 + 1.3)) * hw;
-  float pitch = 0.06 * sin(uTime * 0.51 + 0.7) * hw;
+  float look = hw * calm * uIdle / max(live, 1e-3); // (the look round is the idle motion's: calmed for the pointer)
+  float yaw = (0.2 * sin(uTime * 0.37) + 0.07 * sin(uTime * 0.83 + 1.3)) * look;
+  float pitch = 0.06 * sin(uTime * 0.51 + 0.7) * look;
   vec2 q = p.xz - vec2(0.0, uNeck.z);
   float c = cos(yaw), s = sin(yaw);
   p.xz = vec2(c * q.x + s * q.y, -s * q.x + c * q.y) + vec2(0.0, uNeck.z);
   p = rotX(p, vec3(0.0, uNeck.x, uNeck.z), pitch);
+  p = rotZ(p, vec3(0.0, uNeck.x, uNeck.z), -uWarm.z * hw); // warm-up: the head tipped to one side, the neck bending under it
   // the weight shifts from one leg to the other, very slightly
   p.x += 0.004 * sin(uTime * 0.6) * p.y * uIdle;
   return p;
@@ -169,6 +201,13 @@ const MUSCLE_LIT = /* glsl */ `
 // The muscles are fitted a hair under the skin and here and there come through it by less than a millimetre.
 // Under see-through skin that is nothing, but on the black wear it is a bright dot. So the wear's depth (not its
 // place on the screen) is drawn a little nearer the eye while the skin is see-through.
+// The normal turns with the motion (a head tipped to one side would otherwise keep the light it had at rest): it is
+// sent where a point just off the surface goes. After project_vertex's idleWorld, in a lit material.
+const NORMAL = `
+         #ifndef FLAT_SHADED
+         { vec3 nW = normalize((modelMatrix * vec4(objectNormal, 0.0)).xyz);
+           vNormal = normalize((viewMatrix * vec4(bodyIdle((modelMatrix * vec4(transformed, 1.0)).xyz + nW * 0.003) - idleWorld.xyz, 0.0)).xyz); }
+         #endif`;
 const LIFT = 'mvPosition.xyz -= normalize(mvPosition.xyz) * (uLift * aCloth);';
 function landmarkUniforms(L) {
   return {
@@ -215,7 +254,7 @@ function material(own, source) {
          vCav = aCav; vCloth = aCloth; vWear = aWear; vFade = aFade.x; vMs = aMs; vMu = aMu; vLd = aFade.y; vRest = position; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
          vec4 mvPosition = vec4( transformed, 1.0 );
          vec4 idleWorld = modelMatrix * mvPosition;
-         idleWorld.xyz = bodyIdle( idleWorld.xyz );
+         idleWorld.xyz = bodyIdle( idleWorld.xyz );${NORMAL}
          mvPosition = viewMatrix * idleWorld;
          ${LIFT}
          gl_Position = projectionMatrix * mvPosition;`,
@@ -305,11 +344,12 @@ function withIdle(m, own, glsl = HEAD_GLSL) {
   const before = m.onBeforeCompile;
   m.onBeforeCompile = (shader, r) => {
     before?.(shader, r);
-    Object.assign(shader.uniforms, { uTime: bodyUniforms.uTime, uIdle: bodyUniforms.uIdle }, own);
+    Object.assign(shader.uniforms, { uTime: bodyUniforms.uTime, uIdle: bodyUniforms.uIdle, uGird: bodyUniforms.uGird, uWarm: bodyUniforms.uWarm }, own);
+    const lit = shader.vertexShader.includes('#include <normal_pars_vertex>'); // (a material without light has no normal to turn)
     shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\n${glsl}`).replace('#include <project_vertex>',
       `vec4 mvPosition = vec4( transformed, 1.0 );
        vec4 idleWorld = modelMatrix * mvPosition;
-       idleWorld.xyz = bodyIdle( idleWorld.xyz );
+       idleWorld.xyz = bodyIdle( idleWorld.xyz );${lit ? NORMAL : ''}
        mvPosition = viewMatrix * idleWorld;
        gl_Position = projectionMatrix * mvPosition;`);
   };
