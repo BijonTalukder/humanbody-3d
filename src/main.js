@@ -7,6 +7,7 @@ import { BODIES } from './bodies.js';
 import { GROUP_BY_ID, groupOf, parseName, partOf } from './groups.js';
 import { bodyUniforms, lightGroups, lightPart, loadBody, setBodyTone, withBodyIdle } from './body.js';
 import { buildFitted, decodeFit, UNDER } from './fitted.js';
+import { exercisesFor, muscleOf } from './muscles.js';
 import { equipmentLabel, groupsOf, listFor, loadExercises, weightsFor } from './workouts.js';
 import { ROLE_COLORS, demoState, setDemoPlaying, setDemoSpeed, showDemo, stopDemo, updateDemo } from './demo.js';
 
@@ -633,12 +634,15 @@ function renderPanel() {
   if (!has) return;
   const g = GROUP_BY_ID[currentGroup()];
   if (view === 'body') {
-    $('p-kind').textContent = 'Muscle group';
-    $('p-title').textContent = g.label;
-    $('p-sub').textContent = g.muscles;
-    $('p-about').textContent = g.about;
+    // one muscle of the group picked out by a second tap: its own name and what it does; the group is one tap back
+    const m = selMuscle, info = m && muscleOf(m.title, m.part), name = m && (info?.name || (m.part && m.part !== m.title ? shortPart(m.part) : m.title));
+    $('p-kind').textContent = m ? `Muscle · ${g.label}` : 'Muscle group';
+    $('p-title').textContent = m ? name : g.label;
+    $('p-sub').textContent = m ? [name !== m.title && m.title, m.side && `${m.side} side`].filter(Boolean).join(' · ') : g.muscles;
+    $('p-about').textContent = m ? [[].concat(info?.does || []).join('. '), info?.cue || info?.tip].filter(Boolean).map((t) => t.replace(/\.?$/, '.')).join(' ') || g.about : g.about;
+    $('p-parts').innerHTML = m ? `<button class="chip" data-group-back="1">‹ All of ${esc(g.label.toLowerCase())}</button>` : '';
     $('p-desc').innerHTML = '';
-    $('pin').lastElementChild.textContent = g.label;
+    $('pin').lastElementChild.textContent = m ? name : g.label;
   } else {
     $('p-kind').textContent = [KINDS[s.kind].label, s.side && `${s.side} side`, g && g.label].filter(Boolean).join(' · ');
     $('p-title').textContent = s.title;
@@ -675,6 +679,18 @@ function renderWorkouts(g) {
     );
     return;
   }
+  $('w-note').classList.add('hidden');
+  if (view === 'body' && selMuscle) {
+    // one muscle: its own exercises when the trainer's table has enough of them, else those of its group, and a line saying so
+    const r = exercisesFor(selMuscle.title, selMuscle.part, place, exercises);
+    $('w-head').textContent = `${$('p-title').textContent} workouts`;
+    $('w-parts').classList.add('hidden');
+    for (const b of $('w-place').children) b.innerHTML = `${b.dataset.place === 'home' ? 'Home' : 'Gym'}<small>${exercisesFor(selMuscle.title, selMuscle.part, b.dataset.place, exercises).list.length || listFor(exercises, g.id, b.dataset.place).length}</small>`;
+    shownList = r.list.length ? r.list : listFor(exercises, g.id, place);
+    const note = r.note || (r.list.length ? '' : `These are the ${g.label.toLowerCase()} exercises.`);
+    $('w-note').textContent = note; $('w-note').classList.toggle('hidden', !note);
+    return void listRows();
+  }
   if (selPart && !g.parts?.some((p) => p.id === selPart)) selPart = null;
   $('w-parts').classList.toggle('hidden', !g.parts);
   if (g.parts) {
@@ -687,6 +703,9 @@ function renderWorkouts(g) {
     b.innerHTML = `${b.dataset.place === 'home' ? 'Home' : 'Gym'}<small>${n}</small>`;
   }
   shownList = listFor(exercises, g.id, place, selPart);
+  listRows();
+}
+function listRows() {
   const rows = shownList.slice(0, listLimit).map(({ ex, note }, i) =>
     `<button class="ex" data-i="${i}"><b>${esc(ex.n)}</b><span>${esc(equipmentLabel(ex))}${ex.l ? ` · ${esc(ex.l)}` : ''}${note ? ` · <em>${esc(note)}</em>` : ''}</span>${ex.d ? '<i>3D demo</i>' : ''}</button>`);
   if (shownList.length > listLimit) rows.push(`<button class="more" data-more="1">Show all ${shownList.length}</button>`);
@@ -715,7 +734,7 @@ function stepReveal(now) {
 function relight() {
   const w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
   const main = exercise ? Object.keys(w).find((id) => w[id] === 1) : selGroup;
-  if (GROUP_COLOUR[main]) bodyUniforms.uHi.value.set(GROUP_COLOUR[main]);
+  if (GROUP_COLOUR[main]) { bodyUniforms.uHi.value.set(GROUP_COLOUR[main]); $('pin').firstElementChild.style.background = `#${GROUP_COLOUR[main].toString(16).padStart(6, '0')}`; }
   if (hoverGroup && !exercise && !w[hoverGroup]) w[hoverGroup] = 0.05;
   lightGroups(w);
   // a part of the chosen group: the one picked, or the one the open exercise is aimed at
@@ -785,7 +804,14 @@ function select(s, part = null, normal = null, fly = true) {
   if (s && fly) focusOn(s, selectedPart, normal);
 }
 
+let selMuscle = null; // Body view: one muscle of the chosen group ({ id, title, part, side }), by a second tap
+function selectMuscle(m) {
+  selMuscle = m; exercise = null; stopDemo(); listLimit = 30; selPart = null;
+  body?.lightMuscle(m ? m.id : null, false);
+  renderPanel(); relight(); onResize();
+}
 function selectGroup(id, side = 0, normal = null, fly = true, point = null) {
+  if (selMuscle) { selMuscle = null; body?.lightMuscle(null); }
   if (id !== selGroup) { exercise = null; stopDemo(); listLimit = 30; selPart = null; openFrom(id ? point : null); }
   selGroup = id;
   selSide = (id && side) || 0;
@@ -849,7 +875,13 @@ window.addEventListener('pointerup', (e) => {
   if (moved > 6 || !quick || !ready) return;
   if (view === 'body') {
     const g = pickGroup(e);
-    if (g) {
+    if (g && g.id === selGroup && !exercise) {
+      // a second tap inside the chosen group: the one muscle under the finger (again on it: back to the group)
+      const r = canvas.getBoundingClientRect();
+      const m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+      if (m) { aim(e); m.at = raycaster.intersectObject(body.mesh, false)[0]?.point || null; }
+      selectMuscle(m && m.id !== selMuscle?.id ? m : null);
+    } else if (g) {
       aim(e);
       const hit = raycaster.intersectObject(body.mesh, false)[0]; // where on the body at rest: the muscle opens from there
       selectGroup(g.id, g.side, null, true, hit ? hit.object.worldToLocal(hit.point.clone()) : null);
@@ -930,6 +962,7 @@ $('x-speed').onclick = () => { setDemoSpeed(demoState().speed < 1 ? 1 : 0.4); sy
 $('view-seg').onclick = (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.view); };
 $('p-parts').onclick = (e) => {
   const b = e.target.closest('.chip');
+  if (b?.dataset.groupBack) return selectMuscle(null);
   if (b && selected) select(selected, b.dataset.part || null);
 };
 $('btn-isolate').onclick = () => { isolated = !isolated; renderPanel(); refresh(); };
@@ -1104,7 +1137,7 @@ function frame() {
   if (selected || (selGroup && body)) {
     const box = selected ? structureBox(selected, selectedPart) : body.boxOf(selGroup, selSide);
     if (box) {
-      box.getCenter(pinPos).project(camera);
+      if (!selected && selMuscle?.at) pinPos.copy(selMuscle.at).project(camera); else box.getCenter(pinPos).project(camera);
       const x = (pinPos.x * 0.5 + 0.5) * window.innerWidth, y = (-pinPos.y * 0.5 + 0.5) * window.innerHeight;
       $('pin').style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
       $('pin').style.opacity = pinPos.z < 1 ? 1 : 0;

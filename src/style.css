@@ -131,7 +131,7 @@ h1 { margin: 0 0 10px; font-size: clamp(30px, 6vw, 44px); letter-spacing: -0.02e
 
 /* ---------- view switch, workouts ---------- */
 body[data-view='muscles'] .only-body { display: none; }
-body[data-view='body'] .only-muscles, body[data-view='body'] #p-actions, body[data-view='body'] #p-parts { display: none; }
+body[data-view='body'] .only-muscles, body[data-view='body'] #p-actions { display: none; }
 .seg { display: flex; padding: 3px; gap: 3px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255, 255, 255, 0.04); }
 .seg button { flex: 1; padding: 7px 14px; border: 0; border-radius: 999px; background: transparent; font-size: 13px; font-weight: 650; color: var(--muted); white-space: nowrap; }
 .seg button:hover { color: var(--text); }

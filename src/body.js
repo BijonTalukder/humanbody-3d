@@ -153,9 +153,9 @@ const MUSCLE_NORMAL = /* glsl */ `
 const MUSCLE_LIT = /* glsl */ `
   if (uMLit > 0.5) {
     float lE = length(vec2(dFdx(vMs.w), dFdy(vMs.w)));
-    float lIn = (lE > 0.000001 ? smoothstep(-hSoft, 0.012, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
+    float lIn = (lE > 0.000001 ? smoothstep(-hSoft, 0.005, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
     float lRim = 0.0;
-    hCol = mix(hCol, uHi, lIn * (1.0 - hL)); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.4, lIn); // the rest of its group stays, paler
+    hCol = mix(hCol, uHi, lIn * (1.0 - hL)); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.28, lIn); // the rest of its group stays, paler
   }`;
 
 // The muscles are fitted a hair under the skin and here and there come through it by less than a millimetre.
