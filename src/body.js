@@ -120,7 +120,8 @@ const MUSCLE_COLOUR = /* glsl */ `
     float mU = vMu.x + 0.0007 * (mNoise(vRest * 95.0) - 0.5) * k2;
     vec2 r1 = mRidge(mU / P1), r2 = mRidge(mU / P2 + 13.7);
     float mS = (1.0 - 0.75 * mT) * (0.55 + 0.9 * mNoise(vRest * 38.0)); // tendon: nearly smooth
-    mS *= smoothstep(0.0012, 0.006, mD); // u starts anew in every muscle: no fibres in the triangles that cross a border
+    mS *= smoothstep(0.0012, 0.006, mD);
+    mS *= mix(1.0, 0.3, hL); // lit: the form of the muscle is to be read, not its lines // u starts anew in every muscle: no fibres in the triangles that cross a border
     vec2 r3 = mRidge(vMu.x / P3 + 5.3);
     float mH = k1 * 0.5 * (r1.x - 0.36) + k2 * 0.5 * (r2.x - 0.36) + k3 * 0.22 * (r3.x - 0.36);
     mBump = (k1 * 0.00008 * r1.y / P1 + k2 * 0.00026 * r2.y / P2 + k3 * 0.0003 * r3.y / P3) * mDu * (uMLook.y * mS * mK);
