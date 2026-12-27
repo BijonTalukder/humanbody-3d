@@ -508,6 +508,7 @@ function tintsFor(id, titles, parts = false) {
   // hue, lightness: far enough apart to be told from one another under the skin. The parts of one muscle (upper,
   // mid, lower chest) touch along their whole length, so theirs are further apart still.
   const steps = parts ? [[0.1, 0.06], [0, 0], [-0.09, -0.06], [0.18, 0.1]] : [[0, 0], [0.075, 0.08], [-0.07, -0.08], [0.14, 0.12]];
+  if (id === 'abs') steps.splice(0, 4, ...(parts ? [[0.025, 0.1], [0, -0.02], [-0.03, -0.1], [0.04, 0.14]] : [[0, 0], [0.03, 0.1], [-0.03, -0.09], [0.04, 0.15]])); // the abs: all reds (asked for), told apart by lightness
   titles.forEach((t, i) => { const [h, l] = steps[i % steps.length]; out.set(t, new THREE.Color().setHSL((base.h + h + 1) % 1, Math.min(Math.max(base.s, 0.55), 0.68), THREE.MathUtils.clamp(base.l + l, 0.36, 0.58))); });
   return out;
 }
@@ -685,14 +686,14 @@ function showInside(w = litNow) {
         // (a piece of a group shown by its muscles that has no dot: flesh, hardly tinted, so the named ones stand out)
         // a tendon: the colour of its own belly a step darker (its shader makes it paler again), so that where the two
         // meet - the ragged bands across the abs, the ends of biceps and quads - no edge of colour stands out, only the form
-        const tend = r.kind !== 'muscle';
+        const tend = r.kind !== 'muscle' || /^Linea alba/i.test(r.structure.title);
         paintPiece(m, tmpTint2.set(FIT_LOOK.muscle).lerp(c, own || !muscleTints.size || partsShown ? (selMuscle && rid === selMuscle.title ? 0.82 : 0.66) : 0.45)); // (a piece without a dot: of the group's colour too, a step quieter, so the group reads as one packed mass and not as named muscles with brown gaps between them)
-        if (tend) paintPiece(m, tmpTint2.multiplyScalar(0.8));
+        if (tend) paintPiece(m, pieceGroup.get(m) === 'abs' ? tmpTint2.set(0xffffff) : tmpTint2.multiplyScalar(0.8)); // the abs: the bands across it and the line down its middle white, as asked (they are what draws the six-pack)
         // (over the red of the flesh, so its fibres and form stay; a piece without a name: of the same mass, a step quieter)
         if (r.kind === 'muscle' && !own && muscleTints.size && !partsShown) paintPiece(m, tmpTint2.multiplyScalar(0.92)); // nearly the pure colour: the same as its dot, its line and its name
         // one muscle picked: the window in the skin stays that of its group, the same as before the tap; the other muscles in it go grey
         if (selMuscle && rid !== selMuscle.title && r.kind === 'muscle') { const hsl = tmpTint2.getHSL({}); paintPiece(m, tmpTint2.setHSL(hsl.h, hsl.s * 0.45, hsl.l * 0.66)); } // the others: still flesh, dim and dull (grey would read as dead)
-        if (partsShown && partsShown.id === pieceGroup.get(m) && !selMuscle) paintParts(m, partsShown, selPart, tmpTint.set(FIT_LOOK.muscle), 0.66, tend ? 0.8 : 1); // the parts of the muscle, each in the colour of its dot
+        if (partsShown && partsShown.id === pieceGroup.get(m) && !selMuscle && !(tend && partsShown.id === 'abs')) paintParts(m, partsShown, selPart, tmpTint.set(FIT_LOOK.muscle), 0.66, tend ? 0.8 : 1); // the parts of the muscle, each in the colour of its dot
         const thru = throughTitles.has(rid) && !(selMuscle && rid !== selMuscle.title);
         m.material = thru ? g.userData.through : g.userData.material; m.renderOrder = thru ? 0.2 : 0; }
     }
@@ -973,7 +974,7 @@ function listRows() {
 }
 // Each group has its own colour (neighbours never the same hue), as on a muscle chart: it is the colour its flesh takes when lit.
 const GROUP_COLOUR = {
-  chest: 0xe2483c, shoulders: 0x22aab8 /* teal: the opposite of the skin, so the deltoid is seen through it (orange melted into it) */, biceps: 0x3f8fe8, triceps: 0x44a6e6, forearms: 0x9a6be0, abs: 0x58bf48, obliques: 0x35b392,
+  chest: 0xe2483c, shoulders: 0x22aab8 /* teal: the opposite of the skin, so the deltoid is seen through it (orange melted into it) */, biceps: 0x3f8fe8, triceps: 0x44a6e6, forearms: 0x9a6be0, abs: 0xd8343c /* a deep red (asked for: the six-pack reads as muscle, its white bands between) */, obliques: 0x35b392,
   lats: 0x3e86e0, traps: 0x9460dd, midback: 0xe0554a, lowerback: 0x5cba4a, glutes: 0x9b5fdb, abductors: 0xdc6aa6, adductors: 0xc95bb5,
   quads: 0xf08a2c, hamstrings: 0x57be4c, calves: 0x3fb876,
 };
