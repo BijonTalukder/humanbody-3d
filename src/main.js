@@ -5,7 +5,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BODIES } from './bodies.js';
 import { GROUP_BY_ID, groupOf, parseName, partOf } from './groups.js';
-import { bodyUniforms, lightGroups, lightPart, loadBody, setBodyTone, withBodyIdle } from './body.js';
+import { bodyUniforms, colourParts, lightGroups, lightPart, loadBody, setBodyTone, withBodyIdle } from './body.js';
 import { buildFitted, decodeFit, UNDER } from './fitted.js';
 import { exercisesFor, muscleOf } from './muscles.js';
 import { equipmentLabel, groupsOf, listFor, loadExercises, weightsFor } from './workouts.js';
@@ -780,17 +780,28 @@ function stepReveal(now) {
 // A group is several muscles: when it is chosen, a dot starts on each of them, with its name, and they wind in
 // to the pin of the group, where they become one. So it is seen that the exercises listed are for all of them.
 const gather = { t0: -1, dots: [] };
+let partsShown = null; // { id, parts (lowest first) } while the parts of a one-muscle group are coloured
 function startGather(id, side) {
   $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; gather.side = 0; muscleTints = new Map(); $('pin').classList.remove('wait', 'pulse', 'lefty');
   if (!id || !body || lessMotion.matches) return;
   // of one side (the two are the same muscles); and only what the trainer's table counts to this group, when that leaves a few
   let list = body.musclesIn(id, side || 1, 6);
   const mine = list.filter((m) => muscleOf(m.title)?.group === id);
-  list = (mine.length ? mine : list).slice(0, 4); // one muscle of its own (the deltoid): no dots, it is not a gathering
+  list = (mine.length ? mine : list).slice(0, 4);
+  // one muscle of its own that is trained in parts (upper, mid and lower chest): the parts are what is gathered
+  const g = GROUP_BY_ID[id];
+  partsShown = null;
+  if (list.length < 2 && g.parts) {
+    const parts = g.parts.slice().sort((a, b) => a.range[0] - b.range[0]);
+    const at = body.partsIn(id, side || 1, parts.map((q) => q.range));
+    list = parts.map((q, i) => at[i] && { title: `${g.id}/${q.id}`, name: q.label, at: at[i].at }).filter(Boolean);
+    if (list.length >= 2) partsShown = { id, parts };
+  }
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
   muscleTints = tintsFor(id, list.map((m) => m.title));
   showInside();
+  relight();
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); $('gather').append(svg);
   $('pin').classList.add('wait'); // the name of the group comes when the lines have met
   gather.trunk = document.createElementNS('http://www.w3.org/2000/svg', 'path'); gather.trunk.style.stroke = colour; svg.append(gather.trunk);
@@ -798,7 +809,7 @@ function startGather(id, side) {
   gather.dots = list.map((m, i) => {
     const own = `#${muscleTints.get(m.title).getHexString()}`; // its own colour: on its flesh, its dot, its line and its name
     const el = document.createElement('div'); el.className = 'g-dot'; el.style.setProperty('--c', own);
-    el.innerHTML = `<i></i><span>${esc(muscleOf(m.title)?.name || m.title)}</span>`;
+    el.innerHTML = `<i></i><span>${esc(m.name || muscleOf(m.title)?.name || m.title)}</span>`;
     $('gather').append(el);
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); line.style.stroke = own; line.setAttribute('pathLength', '1'); svg.append(line);
     const mark = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); mark.setAttribute('r', '5'); mark.setAttribute('class', 'mark'); mark.style.fill = own; svg.append(mark);
@@ -891,7 +902,10 @@ function relight() {
   const g = GROUP_BY_ID[selGroup];
   const aimed = exercise && g && w[g.id] === 1 ? partOf(g, exercise) : null;
   const pid = exercise ? aimed : selPart;
-  lightPart(g?.id, g?.parts?.find((p) => p.id === pid)?.range);
+  // the parts in their colours while none of them is picked out
+  const coloured = partsShown && partsShown.id === g?.id && !pid && !exercise && !litFade.held;
+  if (coloured) { lightPart(g.id, [-1, 2]); colourParts(partsShown.parts.slice(1).map((q) => q.range[0]), partsShown.parts.map((q) => muscleTints.get(`${g.id}/${q.id}`))); }
+  else { colourParts(null); lightPart(g?.id, g?.parts?.find((p) => p.id === pid)?.range); }
   const lit = { ...w }; if (hoverGroup && lit[hoverGroup] === 0.05) delete lit[hoverGroup];
   body?.lightDepth?.(Object.keys(lit).filter((id) => lit[id] > 0.1));
   showInside(lit);
@@ -1032,7 +1046,14 @@ window.addEventListener('pointerup', (e) => {
   if (moved > 6 || !quick || !ready) return;
   if (view === 'body') {
     const g = pickGroup(e);
-    if (g && g.id === selGroup && !exercise) {
+    if (g && g.id === selGroup && !exercise && partsShown?.id === g.id) {
+      // a second tap inside a group that is shown in parts: the part under the finger (again on it: all of the group)
+      aim(e);
+      const hit = raycaster.intersectObject(body.mesh, false)[0]?.point, v = hit ? body.partAt(g.id, hit) : null;
+      const q = v == null ? null : partsShown.parts.find((x) => v >= x.range[0] && v < x.range[1]);
+      selPart = q && q.id !== selPart ? q.id : null; listLimit = 30;
+      renderPanel(); relight();
+    } else if (g && g.id === selGroup && !exercise) {
       // a second tap inside the chosen group: the one muscle under the finger (again on it: back to the group)
       const r = canvas.getBoundingClientRect();
       let m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height);

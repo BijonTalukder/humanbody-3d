@@ -33,6 +33,8 @@ export const bodyUniforms = {
   uMLook: { value: new THREE.Vector4(MUSCLE_LOOK.fibre, MUSCLE_LOOK.bump, MUSCLE_LOOK.rough, MUSCLE_LOOK.groove) },
   uSee: { value: 0.52 }, // how see-through that window is: enough to see the pieces, with the smooth skin still veiling their roughness
   uLitK: { value: 1 }, // 0..1 on all that is lit: it comes and goes gradually (main.js)
+  // the parts of a one-muscle group (upper, mid and lower chest), each in a colour: uPT = (first border, second border, on, -) of aPart; uPC the colours, lowest part first
+  uPT: { value: new THREE.Vector4(0, 9, 0, 0) }, uPC: { value: [new THREE.Color(), new THREE.Color(), new THREE.Color()] },
   uIn: { value: 0 }, // 1: what is lit is a window in the skin on the anatomy pieces under it (main.js draws them), not painted flesh
   uRev: { value: new THREE.Vector4(0, 0, 0, 9) }, // the lit muscle opening from a tapped point: the point (of the body at rest), and how far it has got, metres
   uMLit: { value: 0 }, // 1 while one muscle is lit (lightMuscle): its measure is in aMs.w
@@ -91,7 +93,7 @@ vec3 bodyIdle(vec3 p) {
 // The fibres are ridges of f(u): two sizes, each faded out as it gets smaller than a pixel (no shimmer from afar),
 // lighter and darker in colour, and tilting the normal so that the light runs along them.
 const MUSCLE_GLSL = /* glsl */ `
-uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uHi2; uniform float uIn; uniform float uSee; uniform float uLitK; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
+uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uHi2; uniform float uIn; uniform float uSee; uniform float uLitK; uniform vec4 uPT; uniform vec3 uPC[3]; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
 varying vec4 vMs; varying vec2 vMu; varying vec3 vRest; varying float vLd;
 float mK; vec2 mBump; float mRough; vec3 mSx; vec3 mSy; float hL; float hWave;
 float mHash(float i) { return fract(sin(i * 127.1) * 43758.5453); }
@@ -262,6 +264,8 @@ function material(own, source) {
   // a light rim where lit meets unlit, in the colour of the group
   float hRim = 0.0;
   hRim = max(hRim, 0.6 * pOn * (1.0 - smoothstep(0.0, pS, min(abs(vPart - uPart.y), abs(vPart - uPart.z)))));
+  float hParts = uPT.z * pOn;
+  if (hParts > 0.5) hCol = mix(mix(uPC[0], uPC[1], smoothstep(uPT.x - pS, uPT.x + pS, vPart)), uPC[2], smoothstep(uPT.y - pS, uPT.y + pS, vPart));
   ${MUSCLE_LIT}
   // opening from the tapped point: nothing lit beyond the front, a bright front, a glow that dies away behind it
   float hRd = distance(vRest, uRev.xyz);
@@ -270,7 +274,7 @@ function material(own, source) {
   hL *= hOpen * uLitK; hRim *= hOpen;
   ${MUSCLE_COLOUR}
   // where there is no muscle paint to show (the wear, the ends of the limbs): the colour laid over what is there
-  diffuseColor.rgb = mix(diffuseColor.rgb, hCol, 0.3 * hL * uIn * mCan); // the window: skin like tinted glass
+  diffuseColor.rgb = mix(diffuseColor.rgb, hCol, (0.3 + 0.3 * hParts) * hL * uIn * mCan); // the window: skin like tinted glass
   hAmt = hL * (1.0 - mCan) * 0.86;
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol * mix(1.0, 0.8, hCloth), hAmt); // through the wear: the same colour, a shade deeper
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
@@ -1057,6 +1061,31 @@ export async function loadBody(sex, loader) {
       for (let i = 0; i < pos.count; i++) { const v = G.weld[i]; out[i * 2 + 1] = lit[v] ? Math.min(1, d[v] / Math.min(0.06, Math.max(0.012, 0.75 * deepest[grp[v]]))) : 0; }
       geo.attributes.aFade.needsUpdate = true;
     },
+    /**
+     * The parts of a group that is one muscle trained in parts (ranges of its measure, as in groups.js): where each
+     * lies on the skin, [{ at: Vector3 in the world } | null], on the side of x.
+     */
+    partsIn(groupId, x, ranges) {
+      const g = INDEX[groupId], me = measures[g];
+      if (!me) return [];
+      return ranges.map(([from, to]) => {
+        const c = new THREE.Vector3(), verts = [];
+        for (let i = 0; i < pos.count; i++) if (group[i] === g && me[i] >= from && me[i] < to && !(x && pos.getX(i) * x < 0)) { c.add(p.fromBufferAttribute(pos, i)); verts.push(i); }
+        if (!verts.length) return null;
+        c.divideScalar(verts.length);
+        let best = 0, bd = Infinity;
+        for (const i of verts) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(c); if (d < bd) { bd = d; best = i; } }
+        return { at: mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, best)) };
+      });
+    },
+    /** The measure of a group's parts at the point of the skin nearest a point in the world (null: not on that group). */
+    partAt(groupId, world) {
+      const g = INDEX[groupId], me = measures[g];
+      if (!me) return null;
+      const q = mesh.worldToLocal(world.clone()); let best = -1, bd = Infinity;
+      for (let i = 0; i < pos.count; i++) if (group[i] === g) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(q); if (d < bd) { bd = d; best = i; } }
+      return best < 0 ? null : me[best];
+    },
     /** Where a group lies; on the side of x when its two halves are apart (an arm, a leg). */
     boxOf(id, x = 0) {
       const [l, r] = boxes[INDEX[id]];
@@ -1078,6 +1107,14 @@ export function lightPart(groupId, range) {
     partShown = g;
   }
   bodyUniforms.uPart.value.set(g, range[0], range[1]);
+}
+/** Colours the parts of a group, lowest first (borders: where one part ends and the next begins), or none. */
+export function colourParts(borders, colours) {
+  const u = bodyUniforms.uPT.value;
+  if (!borders) return void (u.z = 0);
+  u.set(borders[0], borders[1] ?? 9, 1, 0);
+  colours.forEach((c, i) => bodyUniforms.uPC.value[i].copy(c));
+  for (let i = colours.length; i < 3; i++) bodyUniforms.uPC.value[i].copy(colours[colours.length - 1]);
 }
 export function lightGroups(weights) {
   const w = bodyUniforms.uW.value;
