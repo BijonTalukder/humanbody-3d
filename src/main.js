@@ -438,6 +438,7 @@ const fitLook = {
   uEdge: { value: new THREE.Color(FIT_LOOK.edge) }, uEdgeWidth: { value: FIT_LOOK.edgeWidth },
   uSweep: { value: new THREE.Vector2(-1, 0) }, // the light that runs along the lit muscles: where it is, 0..1 along each piece, and how bright
   uPuff: { value: 0 }, // how far a belly swells into the gaps round it, metres (as far as the room under the skin allows). Off: along the crumpled normals of the pieces a swell came out rough
+  uRev: bodyUniforms.uRev, // the skin opening from the tapped point (body.js): a piece rises into place as its front passes
   uFitUnit: { value: 1 }, // units of the pieces in a metre
   uFlex: { value: new THREE.Vector2(0, 0) }, // x: how tensed the lit muscles are, 0..1 (they swell and brighten); y: the swell at 1, in the units of the pieces
 };
@@ -448,9 +449,9 @@ const fitLook = {
 function fittedLook(m) {
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, fitLook);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; attribute float aRoom; attribute float aEdge; uniform float uFitUnit; uniform vec2 uFlex; uniform float uPuff; varying float vUnder; varying float vTone; varying vec4 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\n// a belly swells a little into the gaps round it (the figure the pieces come from is slim; a gym body has them packed), never past the skin: at most the room under it less half a millimetre\ntransformed += normalize(objectNormal) * (min(uPuff * (1.0 - aTone), max(aRoom * 0.0255 - 0.0005, 0.0)) + uFlex.x * uFlex.y * (1.0 - aTone));\n// the open edge of a piece (frayed by the fit) sinks under the painted body behind it, a tendon a little under the bellies beside it: their ragged borders are hidden by flesh of the same colour\ntransformed -= normalize(objectNormal) * uFitUnit * (0.004 * (1.0 - aEdge) * (1.0 - aEdge) + 0.0012 * aTone);');
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec4 vTint; uniform vec2 uFlex; uniform vec2 uSweep; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
-      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; attribute float aRoom; attribute float aEdge; uniform float uFitUnit; uniform vec4 uRev; uniform vec2 uFlex; uniform float uPuff; varying float vUnder; varying float vTone; varying vec4 vTint; varying float fitOpen;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\n// a belly swells a little into the gaps round it (the figure the pieces come from is slim; a gym body has them packed), never past the skin: at most the room under it less half a millimetre\ntransformed += normalize(objectNormal) * (min(uPuff * (1.0 - aTone), max(aRoom * 0.0255 - 0.0005, 0.0)) + uFlex.x * uFlex.y * (1.0 - aTone));\n// the open edge of a piece (frayed by the fit) sinks under the painted body behind it, a tendon a little under the bellies beside it: their ragged borders are hidden by flesh of the same colour\ntransformed -= normalize(objectNormal) * uFitUnit * (0.004 * (1.0 - aEdge) * (1.0 - aEdge) + 0.0012 * aTone);\n// the skin opening from the tapped point: ahead of its front a piece lies a centimetre deeper, and rises into place as it passes\nfitOpen = smoothstep(uRev.w - 0.1, uRev.w - 0.01, distance((modelMatrix * vec4(transformed, 1.0)).xyz, uRev.xyz));\ntransformed -= normalize(objectNormal) * uFitUnit * 0.01 * fitOpen;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec4 vTint; varying float fitOpen; uniform vec2 uFlex; uniform vec2 uSweep; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)} || fitOpen > 0.97) discard; // (and ahead of the skin's opening front: not there yet)`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint.rgb : uMuscle, uTendon, vTone * 0.55);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * ((0.1 + 0.38 * uFlex.x) * (1.0 - vTone));\n  float fitRun = (vTint.a - uSweep.x) / 0.085;\n  totalEmissiveRadiance += mix(diffuseColor.rgb, vec3(1.0), 0.15) * (uSweep.y * exp(-fitRun * fitRun) * (1.0 - vTone)); /* the light that runs along the muscle */')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
@@ -977,7 +978,7 @@ const GROUP_COLOUR = {
   quads: 0xf08a2c, hamstrings: 0x57be4c, calves: 0x3fb876,
 };
 // The lit muscle opens from the point that was tapped (bodyUniforms.uRev): a front that runs out over the body.
-const reveal = { t0: -1 };
+const reveal = { t0: -1 }, REVEAL_WAIT = 0.25, REVEAL_RUN = 1.2; // seconds
 const lessMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 function openFrom(point) {
   if (!point || lessMotion.matches) { reveal.t0 = -1; bodyUniforms.uRev.value.w = 9; return; }
@@ -986,9 +987,12 @@ function openFrom(point) {
 }
 function stepReveal(now) {
   if (reveal.t0 < 0) return;
-  const t = (now - reveal.t0) / 1000, k = Math.min(1, t / 0.9);
-  bodyUniforms.uRev.value.w = t > 1.6 ? 9 : 1.3 * (1 - (1 - k) ** 2.2) + Math.max(0, t - 0.9) * 4; // eases out over the group, then leaves the body
-  if (t > 1.6) reveal.t0 = -1;
+  // the camera goes in first (a quarter of a second, the skin still whole), then the skin opens from the tapped point
+  // at a pace the eye can follow, the muscles rising into place behind its front; the front eases out over the group
+  // and then leaves the body
+  const t = (dev.hold?.rev ?? (now - reveal.t0) / 1000) - REVEAL_WAIT, k = THREE.MathUtils.clamp(t / REVEAL_RUN, 0, 1);
+  bodyUniforms.uRev.value.w = t > REVEAL_RUN + 0.7 ? 9 : t < 0 ? 0 : 0.6 * (1 - (1 - k) ** 1.5) + Math.max(0, t - REVEAL_RUN) * 4; // (a group's half width, a quarter of a metre, in about half a second)
+  if (t > REVEAL_RUN + 0.7 && dev.hold?.rev === undefined) reveal.t0 = -1; // (checks: hold.rev, seconds since the tap)
 }
 /** The fitted anatomy of the body that is shown, loaded if it is not yet: a promise of its group (null if it cannot be had). */
 function ensureFit() {
