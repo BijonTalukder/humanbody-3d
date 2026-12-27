@@ -275,14 +275,14 @@ function material(own, source) {
   ${MUSCLE_COLOUR}
   // where there is no muscle paint to show (the wear, the ends of the limbs): the colour laid over what is there
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol, (0.3 + 0.3 * hParts) * hL * uIn * mCan); // the window: skin like tinted glass
-  hAmt = hL * (1.0 - mCan) * mix(0.86, 0.4, hCloth); // on the wear: a light wash of the colour, the cloth still to be seen
+  hAmt = hL * (1.0 - mCan) * mix(0.86, mix(0.4, 0.8, uIn), hCloth); // on the wear: a light wash of the colour; with the window open the wear is not shown there at all, only a film of the colour (see the alpha)
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol, hAmt);
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
   diffuseColor.rgb *= 1.0 + uCav * (0.22 * max(-vCav, 0.0) - 0.62 * max(vCav, 0.0)) * (1.0 - 0.45 * max(hAmt, hL));
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(hCol, vec3(1.0), 0.3), 0.22 * hRim);
   // see-through skin (only when the material blends): head end of the neck, hands, feet and the wear stay solid,
   // and a muscle that is lit is solid
-  diffuseColor.a = uIn > 0.5 ? 1.0 - uSee * hL * mCan : max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), hL);`)
+  diffuseColor.a = uIn > 0.5 ? 1.0 - mix(uSee, 0.86, hCloth) * hL * uPaint * vFade : max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), hL);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);\n  if (mK > 0.0) roughnessFactor = mix(roughnessFactor, mRough, mK);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${MUSCLE_NORMAL}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * (hAmt * 0.12 + hL * 0.05 + hRim * 0.05) + mix(hCol, vec3(1.0), 0.25) * hWave * 0.45;\n  if (mK > 0.0) totalEmissiveRadiance += uMGlow * mK;`);
