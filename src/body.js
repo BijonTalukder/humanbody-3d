@@ -1075,7 +1075,10 @@ export async function loadBody(sex, loader) {
         c.divideScalar(verts.length);
         let best = 0, bd = Infinity;
         for (const i of verts) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(c); if (d < bd) { bd = d; best = i; } }
-        return { at: mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, best)) };
+        // cands: points spread over the part with the way the skin faces there, so its dot can be put where it is seen
+        const nor = mesh.geometry.attributes.normal, cands = [], step = Math.max(1, Math.floor(verts.length / 60));
+        for (let k = 0; k < verts.length; k += step) cands.push({ at: mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, verts[k])), n: new THREE.Vector3().fromBufferAttribute(nor, verts[k]).transformDirection(mesh.matrixWorld) });
+        return { at: mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, best)), cands };
       });
     },
     /** The measure of a group's parts at the point of the skin nearest a point in the world (null: not on that group). */
