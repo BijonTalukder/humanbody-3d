@@ -480,13 +480,36 @@ const fitThere = {}; // sex -> the group, once it is loaded
 // uMuscle, painted from models/new/<sex>.paint.bin). The fitted pieces are the source of that paint (tools/paint-dev.js)
 // and are only loaded and drawn for comparison, after __h3d.fittedDebug(true).
 let fitDebug = false;
+// What is lit on the body is a window in the skin: under it the real anatomy pieces of the lit groups are drawn, in
+// the colour of the group, and the skin over them is see-through. Until the pieces are loaded the skin is painted instead.
+let insideOn = false, litNow = {};
+const pieceGroup = new Map();
+function showInside(w = litNow) {
+  litNow = w;
+  if (fitDebug) return;
+  const any = view === 'body' && Object.values(w).some((v) => v > 0.1);
+  if (any && !fits[sex] && bodies[sex]) { const which = sex; fits[which] = loadFitted(which).then((g) => { fitThere[which] = g; showInside(); return g; }, (err) => { console.error(err); return null; }); }
+  for (const k in fitThere) {
+    const g = fitThere[k]; if (!g) continue;
+    g.visible = any && k === sex;
+    if (!g.visible) continue;
+    for (const m of g.children) {
+      const r = m.userData.rec;
+      if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part));
+      m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1;
+    }
+  }
+  insideOn = any && !!fitThere[sex];
+  if (insideOn) { fitLook.uMuscle.value.set(FIT_LOOK.muscle).lerp(bodyUniforms.uHi.value, 0.5); fitLook.uTendon.value.set(FIT_LOOK.tendon).lerp(bodyUniforms.uHi.value, 0.18); }
+  if (body && view === 'body') body.fade(1, insideOn);
+}
 function syncFitted() {
   const want = fitDebug && view === 'body' && skinAlpha < 1;
   if (want && !fits[sex] && bodies[sex]) {
     const which = sex;
     fits[which] = loadFitted(which).catch((err) => { console.error(err); fits[which] = null; return null; });
   }
-  for (const k in fits) fits[k]?.then((g) => { fitThere[k] = g; if (g) g.visible = fitDebug && view === 'body' && k === sex && skinAlpha < 1; applySkin(); });
+  for (const k in fits) fits[k]?.then((g) => { fitThere[k] = g; if (g) g.visible = fitDebug && view === 'body' && k === sex && skinAlpha < 1; applySkin(); if (!fitDebug) showInside(); });
   applySkin();
   return (fitDebug && fits[sex]) || Promise.resolve(null);
 }
@@ -494,7 +517,7 @@ function syncFitted() {
 function applySkin() {
   const there = fitDebug && !!fitThere[sex];
   bodyUniforms.uMuscle.value = fitDebug ? 0 : 1 - skinAlpha;
-  if (body && view === 'body') body.fade(there ? skinAlpha : 1); // (debug: see-through skin over the fitted pieces, once they are there)
+  if (body && view === 'body') body.fade(there ? skinAlpha : 1, insideOn); // (debug: see-through skin over the fitted pieces, once they are there)
   const el = $('skin-slider');
   el.classList.toggle('busy', fitDebug && view === 'body' && skinAlpha < 1 && !there && !!fits[sex]);
   el.style.setProperty('--v', skinAlpha.toFixed(4));
@@ -793,6 +816,8 @@ function relight() {
   const aimed = exercise && g && w[g.id] === 1 ? partOf(g, exercise) : null;
   const pid = exercise ? aimed : selPart;
   lightPart(g?.id, g?.parts?.find((p) => p.id === pid)?.range);
+  const lit = { ...w }; if (hoverGroup && lit[hoverGroup] === 0.05) delete lit[hoverGroup];
+  showInside(lit);
 }
 function openExercise(ex) {
   exercise = ex;

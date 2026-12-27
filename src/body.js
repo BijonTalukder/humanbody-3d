@@ -31,6 +31,7 @@ export const bodyUniforms = {
   uMCol: { value: new THREE.Color(MUSCLE_LOOK.muscle) }, uMTendon: { value: new THREE.Color(MUSCLE_LOOK.tendon) },
   uMShade: { value: new THREE.Color(MUSCLE_LOOK.shade) }, uMGlow: { value: new THREE.Color(MUSCLE_LOOK.glow) },
   uMLook: { value: new THREE.Vector4(MUSCLE_LOOK.fibre, MUSCLE_LOOK.bump, MUSCLE_LOOK.rough, MUSCLE_LOOK.groove) },
+  uIn: { value: 0 }, // 1: what is lit is a window in the skin on the anatomy pieces under it (main.js draws them), not painted flesh
   uRev: { value: new THREE.Vector4(0, 0, 0, 9) }, // the lit muscle opening from a tapped point: the point (of the body at rest), and how far it has got, metres
   uMLit: { value: 0 }, // 1 while one muscle is lit (lightMuscle): its measure is in aMs.w
 };
@@ -87,7 +88,7 @@ vec3 bodyIdle(vec3 p) {
 // The fibres are ridges of f(u): two sizes, each faded out as it gets smaller than a pixel (no shimmer from afar),
 // lighter and darker in colour, and tilting the normal so that the light runs along them.
 const MUSCLE_GLSL = /* glsl */ `
-uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uHi2; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
+uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uHi2; uniform float uIn; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
 varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
 float mK; vec2 mBump; float mRough; vec3 mSx; vec3 mSy; float hL; float hWave;
 float mHash(float i) { return fract(sin(i * 127.1) * 43758.5453); }
@@ -107,7 +108,7 @@ float mNoise(vec3 p) {
 }`;
 const MUSCLE_COLOUR = /* glsl */ `
   float mCan = uPaint * vFade * (1.0 - hCloth); // where there is muscle paint to show
-  mK = max(uMuscle, hL) * mCan; mBump = vec2(0.0); mRough = 0.5;
+  mK = max(uMuscle, hL * (1.0 - uIn)) * mCan; mBump = vec2(0.0); mRough = 0.5;
   vec3 mAbs = abs(vMs.xyz);
   float mD = min(mAbs.x, min(mAbs.y, mAbs.z)) * ${CAP.toFixed(3)}; // metres to the nearest border
   vec2 mDu = vec2(dFdx(vMu.x), dFdy(vMu.x));
@@ -263,6 +264,7 @@ function material(own, source) {
   hL *= hOpen; hRim *= hOpen;
   ${MUSCLE_COLOUR}
   // where there is no muscle paint to show (the wear, the ends of the limbs): the colour laid over what is there
+  diffuseColor.rgb = mix(diffuseColor.rgb, hCol, 0.42 * hL * uIn * mCan); // the window: skin like tinted glass
   hAmt = hL * (1.0 - mCan) * 0.86;
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol * mix(1.0, 0.8, hCloth), hAmt); // through the wear: the same colour, a shade deeper
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
@@ -270,7 +272,7 @@ function material(own, source) {
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(hCol, vec3(1.0), 0.3), 0.22 * hRim);
   // see-through skin (only when the material blends): head end of the neck, hands, feet and the wear stay solid,
   // and a muscle that is lit is solid
-  diffuseColor.a = max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), hL);`)
+  diffuseColor.a = uIn > 0.5 ? 1.0 - 0.8 * hL * mCan : max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), hL);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);\n  if (mK > 0.0) roughnessFactor = mix(roughnessFactor, mRough, mK);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${MUSCLE_NORMAL}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * (hAmt * 0.12 + hL * 0.05 + hRim * 0.05) + mix(hCol, vec3(1.0), 0.25) * hWave * 0.45;\n  if (mK > 0.0) totalEmissiveRadiance += uMGlow * mK;`);
@@ -971,9 +973,10 @@ export async function loadBody(sex, loader) {
      * Fades the skin, 0..1, to show what is under it; head, hair, hands, feet and wear stay as they are.
      * Picking is not affected. (The amount is one for all bodies: bodyUniforms.uSkin.)
      */
-    fade(v) {
-      const see = v < 0.999;
-      bodyUniforms.uSkin.value = see ? v : 1;
+    fade(v, inside = false) {
+      const see = v < 0.999 || inside;
+      bodyUniforms.uIn.value = inside ? 1 : 0;
+      bodyUniforms.uSkin.value = v < 0.999 ? v : 1;
       bodyUniforms.uLift.value = see ? 0.006 : 0;
       if (drawn.transparent !== see) { drawn.transparent = see; drawn.needsUpdate = true; }
       drawn.depthWrite = !see; // its depth is there already
