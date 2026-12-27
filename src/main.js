@@ -926,12 +926,18 @@ function stepGather(now) {
   // outwards: away from the middle of the body (its axis on the screen); in the middle, to the left, clear of the panel
   gPos.set(0, controls.target.y, 0).project(camera);
   const cx = (gPos.x * 0.5 + 0.5) * window.innerWidth;
-  if (!gather.side) {
-    gather.side = mx - cx > 12 ? 1 : -1;
-    const room = 250, right = window.innerWidth - (document.body.classList.contains('has-panel') && window.innerWidth > 700 ? 380 : 0); // the name has to fit beside the body
-    if (gather.side < 0 && lo - room < 0) gather.side = 1; else if (gather.side > 0 && hi + room > right && lo - room > 0) gather.side = -1;
-  } // kept while the group is chosen: the name does not jump sides as the view turns
-  const side = gather.side, jx = (side > 0 ? hi : lo) + side * 78, jy = my, lx = jx + side * 44;
+  // Outwards, on the side the muscles are on: what is on the left of the body is named to the left of it, never across
+  // it. (Kept while the group is chosen, so the name does not jump as the view turns.)
+  if (!gather.side || t < SHOW) gather.side = mx - cx >= 0 ? 1 : -1; // (settled when the lines start: until then the view may still be turning to the group)
+  const side = gather.side;
+  // beyond the outline of the body there, not just beyond the dots: the outermost point of the group's own box on the screen
+  let edge = side > 0 ? hi : lo;
+  const box = body.boxOf(selGroup, selSide);
+  if (box) for (const bx of [box.min.x, box.max.x]) for (const by of [box.min.y, box.max.y]) for (const bz of [box.min.z, box.max.z]) { gPos.set(bx, by, bz).project(camera); const sx = (gPos.x * 0.5 + 0.5) * window.innerWidth; edge = side > 0 ? Math.max(edge, sx) : Math.min(edge, sx); }
+  // ... but on the screen, and clear of the panel
+  const right = window.innerWidth - (document.body.classList.contains('has-panel') && window.innerWidth > 700 ? 380 : 0) - 150, left = 150;
+  let lx = edge + side * 96; lx = Math.min(right, Math.max(left, lx));
+  const jx = lx - side * 44, jy = my;
   // the names of the muscles must not lie on one another
   // each name sits right beside its own dot; only names that would lie on one another are moved apart
   const placed = [];
