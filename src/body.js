@@ -39,9 +39,10 @@ export const bodyUniforms = {
 };
 
 const GLSL = /* glsl */ `
-attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear; attribute float aFade; attribute vec4 aMs; attribute vec2 aMu;
+attribute float aGroup; attribute vec2 aArm; attribute float aCav; attribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aCloth; attribute float aPart; attribute vec2 aWear; attribute vec2 aFade; /* x: where the skin fades; y: depth inside what is lit (lightDepth) */ attribute vec4 aMs; attribute vec2 aMu;
 uniform float uTime; uniform float uIdle; uniform float uW[${N}]; uniform vec3 uPart; uniform float uLift;
 uniform vec3 uS; uniform vec3 uE; uniform vec4 uChest; uniform vec4 uNeck;
+varying float vLd;
 varying float vCav; varying float vCloth; varying vec2 vWear; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb; varying float vPart; varying float vPartOn; varying float vFade; varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
 invariant gl_Position; // the skin is drawn twice when it is see-through (depth, then colour): both have to land on the same depth
 vec3 rotX(vec3 p, vec3 c, float a) { float s = sin(a), k = cos(a); vec3 d = p - c; return c + vec3(d.x, k * d.y - s * d.z, s * d.y + k * d.z); }
@@ -91,7 +92,7 @@ vec3 bodyIdle(vec3 p) {
 // lighter and darker in colour, and tilting the normal so that the light runs along them.
 const MUSCLE_GLSL = /* glsl */ `
 uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uHi2; uniform float uIn; uniform float uSee; uniform float uLitK; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
-varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
+varying vec4 vMs; varying vec2 vMu; varying vec3 vRest; varying float vLd;
 float mK; vec2 mBump; float mRough; vec3 mSx; vec3 mSy; float hL; float hWave;
 float mHash(float i) { return fract(sin(i * 127.1) * 43758.5453); }
 // a row of ridges of uneven height, the crest not in the middle: x counts ridges; returns height 0..1 and its slope
@@ -159,7 +160,7 @@ const MUSCLE_LIT = /* glsl */ `
     float lE = length(vec2(dFdx(vMs.w), dFdy(vMs.w)));
     float lIn = (lE > 0.000001 ? smoothstep(-hSoft, 0.005, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
     float lRim = 0.0;
-    hCol = mix(hCol, uHi2, lIn); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.5, lIn); // the rest of its group stays, paler
+    hCol = mix(hCol, uHi2, lIn); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.5 * (1.0 - uIn), lIn); // the rest of its group stays, paler
   }`;
 
 // The muscles are fitted a hair under the skin and here and there come through it by less than a millimetre.
@@ -208,7 +209,7 @@ function material(own, source) {
         `vFa = aFa; vFb = aFb;
          vWa = aFa * vec4(uW[int(aGa.x + 0.5)], uW[int(aGa.y + 0.5)], uW[int(aGa.z + 0.5)], uW[int(aGa.w + 0.5)]);
          vWb = aFb * vec4(uW[int(aGb.x + 0.5)], uW[int(aGb.y + 0.5)], uW[int(aGb.z + 0.5)], uW[int(aGb.w + 0.5)]);
-         vCav = aCav; vCloth = aCloth; vWear = aWear; vFade = aFade; vMs = aMs; vMu = aMu; vRest = position; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
+         vCav = aCav; vCloth = aCloth; vWear = aWear; vFade = aFade.x; vMs = aMs; vMu = aMu; vLd = aFade.y; vRest = position; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
          vec4 mvPosition = vec4( transformed, 1.0 );
          vec4 idleWorld = modelMatrix * mvPosition;
          idleWorld.xyz = bodyIdle( idleWorld.xyz );
@@ -240,7 +241,7 @@ function material(own, source) {
   // goes from the one to the other across the border, softly, so the colour ends in the groove and not on a hard line
   float hWi = clamp(hW[hI] / max(hA, 0.001), 0.0, 1.0), hWj = clamp(hW[hJ] / max(hB, 0.001), 0.0, 1.0);
   // the colour is deepest in the middle of the group and thins out towards its border over a few centimetres
-  const float FEATHER = 0.045;
+  const float FEATHER = 0.012;
   float hDm = hE > 0.00001 ? hD / hE * mPx : 1.0; // metres from the border
   float hT = smoothstep(-hSoft, FEATHER, hDm), hU = smoothstep(-hSoft, FEATHER, -hDm);
   float hWt = hWi;
@@ -253,6 +254,8 @@ function material(own, source) {
   float hHover = step(hWt, 0.1) * step(0.01, hWt); // a weight under 0.1 is the pointer resting on a group
   float hAi = hWi > 0.1 ? min(1.0, hWi * 2.4) * (1.0 - 0.62 * pRest) : 0.0, hAj = hWj > 0.1 ? min(1.0, hWj * 2.4) : 0.0;
   hL = min(1.0, hAi * hT + hAj * hU);
+  // ... and it deepens all the way in from the border to the middle of what is lit (vLd: 0 at the border, 1 deep inside; lightDepth)
+  hL *= 0.16 + 0.84 * smoothstep(0.0, 1.0, vLd);
   vec3 hAmber = mix(uHi, vec3(1.0, 0.74, 0.2), 0.8); // helpers of an exercise: amber, the main muscle the colour of its group
   hCol = mix(mix(hAmber, uHi, smoothstep(0.5, 0.9, hWj)), mix(hAmber, uHi, smoothstep(0.5, 0.9, hWi)), hAi + hAj > 0.0 ? clamp((hAi * hT) / max(hAi * hT + hAj * hU, 0.0001), 0.0, 1.0) : 1.0);
   // a light rim where lit meets unlit, in the colour of the group
@@ -888,7 +891,9 @@ export async function loadBody(sex, loader) {
   const fadeAt = fadeMask(L, head.children.find((o) => o.geometry.attributes._blend)?.geometry);
   const fadeW = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) fadeW[i] = fadeAt(pos.getX(i), pos.getY(i), pos.getZ(i));
-  geo.setAttribute('aFade', new THREE.BufferAttribute(fadeW, 1));
+  const fade2 = new Float32Array(pos.count * 2).fill(1); // (a program has 16 attributes at most: the depth shares this one)
+  for (let i = 0; i < pos.count; i++) fade2[i * 2] = fadeW[i];
+  geo.setAttribute('aFade', new THREE.BufferAttribute(fade2, 2));
   // The muscle paint (src/paint.js). aMs and aMu are what the look is drawn from (MUSCLE_GLSL), aMid is the muscle
   // of a vertex for picking: none where the skin stays skin (head, hands, feet) and on the wear.
   const ms = new Float32Array(pos.count * 4).fill(-1), mu = new Float32Array(pos.count * 2), mid = new Float32Array(pos.count);
@@ -896,6 +901,21 @@ export async function loadBody(sex, loader) {
   geo.setAttribute('aMu', new THREE.BufferAttribute(mu, 2));
   geo.setAttribute('aMid', new THREE.BufferAttribute(mid, 1));
   let paint = null, lit = null;
+  let ld = null, ldKey = '';
+  // the surface as a graph, vertices doubled along seams counted once: { weld, m, start, to, len } (made when first needed)
+  const surface = () => {
+    const weld = new Uint32Array(pos.count), seen = new Map(); let m = 0;
+    for (let i = 0; i < pos.count; i++) { const k = `${Math.round(pos.getX(i) * 2e4)},${Math.round(pos.getY(i) * 2e4)},${Math.round(pos.getZ(i) * 2e4)}`; let j = seen.get(k); if (j === undefined) seen.set(k, (j = m++)); weld[i] = j; }
+    const at = new Uint32Array(m); for (let i = 0; i < pos.count; i++) at[weld[i]] = i;
+    const idx = geo.index.array, pairs = new Set();
+    for (let t = 0; t < idx.length; t += 3) for (let c = 0; c < 3; c++) { const a = weld[idx[t + c]], b = weld[idx[t + (c + 1) % 3]]; if (a !== b) pairs.add(a < b ? a * m + b : b * m + a); }
+    const start = new Uint32Array(m + 1);
+    for (const k of pairs) { start[Math.floor(k / m) + 1]++; start[(k % m) + 1]++; }
+    for (let v = 0; v < m; v++) start[v + 1] += start[v];
+    const fill = start.slice(0, m), to = new Uint32Array(pairs.size * 2), len = new Float32Array(pairs.size * 2), A = new THREE.Vector3(), Bv = new THREE.Vector3();
+    for (const k of pairs) { const a = Math.floor(k / m), b = k % m, l = A.fromBufferAttribute(pos, at[a]).distanceTo(Bv.fromBufferAttribute(pos, at[b])); to[fill[a]] = b; len[fill[a]++] = l; to[fill[b]] = a; len[fill[b]++] = l; }
+    return { weld, m, start, to, len };
+  };
   const setPaint = (buf) => {
     paint = null; own.uPaint.value = 0; mid.fill(0);
     try {
@@ -1010,6 +1030,31 @@ export async function loadBody(sex, loader) {
         for (const i of e.verts) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(e.c); if (d < bd) { bd = d; best = i; } }
         return { title: e.title, share: e.n / all, at: mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, best)) };
       });
+    },
+    /**
+     * For the soft edge of what is lit: every vertex gets how deep it lies inside the lit groups (ids), 0 at their
+     * border rising to 1 in the middle (aLd). The way is measured along the surface; "the middle" is three quarters
+     * of the deepest point of each group, at most 6 cm, so a narrow group (a forearm) still gets its full colour.
+     */
+    lightDepth(ids) {
+      const on = new Set(ids.map((id) => INDEX[id]).filter(Boolean));
+      const key = [...on].sort().join();
+      if (key === ldKey) return; ldKey = key;
+      const out = geo.attributes.aFade.array;
+      if (!on.size) { for (let i = 0; i < pos.count; i++) out[i * 2 + 1] = 1; geo.attributes.aFade.needsUpdate = true; return; }
+      const G = (ld ||= surface());
+      const d = new Float32Array(G.m).fill(Infinity), lit = new Uint8Array(G.m), grp = new Uint8Array(G.m);
+      for (let i = 0; i < pos.count; i++) if (on.has(group[i])) { lit[G.weld[i]] = 1; grp[G.weld[i]] = group[i]; }
+      const queue = [];
+      for (let v = 0; v < G.m; v++) if (!lit[v]) { d[v] = 0; for (let e = G.start[v]; e < G.start[v + 1]; e++) if (lit[G.to[e]]) { queue.push(v); break; } }
+      for (let q = 0; q < queue.length; q++) { // shortest ways along the edges, from the border inwards
+        const v = queue[q];
+        for (let e = G.start[v]; e < G.start[v + 1]; e++) { const u = G.to[e], nd = d[v] + G.len[e]; if (lit[u] && nd < d[u] - 1e-5 && nd < 0.09) { d[u] = nd; queue.push(u); } }
+      }
+      const deepest = new Float32Array(N);
+      for (let v = 0; v < G.m; v++) if (lit[v]) { if (d[v] === Infinity) d[v] = 0.09; if (d[v] > deepest[grp[v]]) deepest[grp[v]] = d[v]; }
+      for (let i = 0; i < pos.count; i++) { const v = G.weld[i]; out[i * 2 + 1] = lit[v] ? Math.min(1, d[v] / Math.min(0.06, Math.max(0.012, 0.75 * deepest[grp[v]]))) : 0; }
+      geo.attributes.aFade.needsUpdate = true;
     },
     /** Where a group lies; on the side of x when its two halves are apart (an arm, a leg). */
     boxOf(id, x = 0) {

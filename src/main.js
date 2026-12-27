@@ -517,7 +517,8 @@ function showInside(w = litNow) {
     for (const m of g.children) {
       const r = m.userData.rec;
       if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part));
-      m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1;
+      // one muscle picked: only its own pieces, so its area and its colour are one thing
+      m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1 && (!selMuscle || r.structure.title === selMuscle.title);
       if (m.visible) { const c = muscleTints.get(r.structure.title) || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36); paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind === 'muscle' ? 0.62 : 0.2)); }
     }
   }
@@ -880,6 +881,7 @@ function relight() {
     // the one muscle picked inside the group: a neighbouring hue, lighter, so it stands apart from the rest of its group
     const hsl = bodyUniforms.uHi2.value.set(GROUP_COLOUR[main]).getHSL({});
     bodyUniforms.uHi2.value.setHSL((hsl.h + 0.11) % 1, Math.min(1, hsl.s * 1.1), Math.min(0.72, hsl.l + 0.16));
+    if (selMuscle && muscleTints.has(selMuscle.title)) bodyUniforms.uHi2.value.copy(muscleTints.get(selMuscle.title)); // the colour it has among the others of its group
   }
   if (GROUP_COLOUR[main]) { bodyUniforms.uHi.value.set(GROUP_COLOUR[main]); $('pin').firstElementChild.style.background = `#${GROUP_COLOUR[main].toString(16).padStart(6, '0')}`; }
   if (hoverGroup && !exercise && !w[hoverGroup]) w[hoverGroup] = 0.05;
@@ -890,6 +892,7 @@ function relight() {
   const pid = exercise ? aimed : selPart;
   lightPart(g?.id, g?.parts?.find((p) => p.id === pid)?.range);
   const lit = { ...w }; if (hoverGroup && lit[hoverGroup] === 0.05) delete lit[hoverGroup];
+  body?.lightDepth?.(Object.keys(lit).filter((id) => lit[id] > 0.1));
   showInside(lit);
 }
 function openExercise(ex) {
@@ -953,7 +956,8 @@ function select(s, part = null, normal = null, fly = true) {
   if (s && fly) focusOn(s, selectedPart, normal);
 }
 
-let selMuscle = null; // Body view: one muscle of the chosen group ({ id, title, part, side }), by a second tap
+var selMuscle = null; // (var: read by showInside, which may run before this line)
+// Body view: one muscle of the chosen group ({ id, title, part, side }), by a second tap
 function selectMuscle(m) {
   if (m) { $('gather').innerHTML = ''; gather.t0 = -1; $('pin').classList.remove('wait', 'pulse', 'lefty'); } else if (selGroup) startGather(selGroup, selSide);
   selMuscle = m; exercise = null; stopDemo(); listLimit = 30; selPart = null;
