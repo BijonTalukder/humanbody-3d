@@ -11,7 +11,7 @@ const INDEX = Object.fromEntries(GROUPS.map((g, i) => [g.id, i + 1]));
 // The look of the muscles (uMuscle = 1). Colours are those of the surface itself; the light makes them lighter.
 //   fibre: how much lighter and darker the fibres make the colour; bump: how deep they are for the light;
 //   rough: roughness of the flesh (the tendons are a little rougher); groove: how dark the line between two muscles is.
-export const MUSCLE_LOOK = { muscle: 0xb46a58, tendon: 0xd9b6a2, shade: 0x8a3a2c, glow: 0x1c0806, fibre: 0.4, bump: 1.0, rough: 0.5, groove: 0.5 };
+export const MUSCLE_LOOK = { muscle: 0xb24a3c, tendon: 0xd9a596, shade: 0x6a2018, glow: 0x1c0806, fibre: 0.4, bump: 1.0, rough: 0.42, groove: 0.5 }; // the red of an anatomy plate, tendons and sheaths a pale flesh that runs into it (white ends read as pieces apart), a little sheen
 const CAP = 0.02; // metres: the border distances of the paint run up to here (tools/paint-dev.js)
 
 export const bodyUniforms = {
@@ -162,12 +162,14 @@ const MUSCLE_COLOUR = /* glsl */ `
     vec2 r1 = mRidge(mU / P1), r2 = mRidge(mU / P2 + 13.7);
     float mS = (1.0 - 0.75 * mT) * (0.55 + 0.9 * mNoise(vRest * 38.0)); // tendon: nearly smooth
     mS *= smoothstep(0.0012, 0.006, mD);
-    mS *= mix(1.0, 0.3, hL); // lit: the form of the muscle is to be read, not its lines // u starts anew in every muscle: no fibres in the triangles that cross a border
+    mS *= mix(1.0, 0.85, hL); // lit: the same fibres (the colour of its group lies over the flesh, it does not paint it out) // u starts anew in every muscle: no fibres in the triangles that cross a border
     vec2 r3 = mRidge(vMu.x / P3 + 5.3);
     float mH = k1 * 0.5 * (r1.x - 0.36) + k2 * 0.5 * (r2.x - 0.36) + k3 * 0.22 * (r3.x - 0.36);
     mBump = (k1 * 0.00008 * r1.y / P1 + k2 * 0.00026 * r2.y / P2 + k3 * 0.0003 * r3.y / P3) * mDu * (uMLook.y * mS * mK);
     // a lit muscle is the same flesh in the colour of its group: fibres, bellies and tendons stay to be seen
-    vec3 mC = mix(mix(uMCol, hCol, 0.9 * hL), mix(uMTendon, mix(uMTendon, hCol, 0.55), hL), mT) * (1.0 + uMLook.x * mS * mH);
+    const vec3 mLum = vec3(0.3, 0.55, 0.15);
+    vec3 mDye = hCol * clamp(1.35 * dot(uMCol, mLum) / max(dot(hCol, mLum), 0.01), 0.0, 1.4); // the group's hue, as dark as flesh: dyed muscle, not paint
+    vec3 mC = mix(mix(uMCol, mDye, 0.88 * hL), mix(uMTendon, mix(uMTendon, mDye * 1.5, 0.5), hL), mT) * (1.0 + uMLook.x * mS * mH);
     // between two muscles: a dark line that is soft towards the bellies, and beside it the pale edge of the sheath
     float mGw = max(0.0008, 0.9 * mPx), mEw = max(0.0028, 2.0 * mPx);
     float mGroove = 1.0 - smoothstep(0.2 * mGw, mGw, mD), mEdge = 1.0 - smoothstep(mGw, mGw + mEw, mD);
@@ -236,21 +238,29 @@ function paint(m) {
   else { if (skin) m.color.copy(skin); else m.color.set(tone.color); }
   m.roughness = skin ? 0.62 : tone.roughness;
 }
-function material(own, source) {
+// inner: the same sculpt a few millimetres under the skin, all of it painted as muscle, never see-through. Under a
+// window in the skin (uIn) it is what shows: real flesh with the gym body's own forms, in the colours of what is lit,
+// and the skin over it like glass.
+const INNER_DEPTH = 0.004;
+function material(own, source, inner = false) {
   const m = new THREE.MeshStandardMaterial({ color: tone.color, roughness: tone.roughness, metalness: 0 });
   if (own.skin) m.userData.skin = own.skin;
-  drawnMaterials.push(m); paint(m);
+  if (!inner) { drawnMaterials.push(m); paint(m); }
+  m.customProgramCacheKey = () => (inner ? 'h3d-body-inner' : 'h3d-body-skin'); // (the same onBeforeCompile would otherwise share one program)
   if (source?.normalMap) {
     m.normalMap = source.normalMap;
     m.normalScale.copy(source.normalScale || new THREE.Vector2(1, 1)).multiplyScalar(1.15);
   }
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, bodyUniforms, own);
+    if (inner) Object.assign(shader.uniforms, { uIn: { value: 0 }, uMuscle: { value: 1 }, uSkin: { value: 1 }, uLift: { value: 0 } });
+    shader.fragmentShader = `#define INNER ${inner ? 1 : 0}\n` + shader.fragmentShader;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${GLSL}`)
       .replace(
         '#include <project_vertex>',
-        `vFa = aFa; vFb = aFb;
+        `${inner ? `transformed -= normalize(objectNormal) * ${INNER_DEPTH.toFixed(4)};` : ''}
+         vFa = aFa; vFb = aFb;
          vWa = aFa * vec4(uW[int(aGa.x + 0.5)], uW[int(aGa.y + 0.5)], uW[int(aGa.z + 0.5)], uW[int(aGa.w + 0.5)]);
          vWb = aFb * vec4(uW[int(aGb.x + 0.5)], uW[int(aGb.y + 0.5)], uW[int(aGb.z + 0.5)], uW[int(aGb.w + 0.5)]);
          vCav = aCav; vCloth = aCloth; vWear = aWear; vFade = aFade.x; vMs = aMs; vMu = aMu; vLd = aFade.y; vRest = position; vPart = aPart; vPartOn = dot(aFa, vec4(lessThan(abs(aGa - uPart.x), vec4(0.5)))) + dot(aFb, vec4(lessThan(abs(aGb - uPart.x), vec4(0.5))));
@@ -270,6 +280,9 @@ function material(own, source) {
       .replace('#include <color_fragment>', `#include <color_fragment>
   float hCw = fwidth(vCloth) + 0.0001;
   hCloth = smoothstep(0.5 - hCw, 0.5 + hCw, vCloth); // gym wear: a dark matte cloth; a lit muscle is coloured over it
+  #if INNER
+  hCloth = 0.0; // under the skin there is no wear: the muscles go on under the shorts
+  #endif
   vec2 hTw = fwidth(vWear) + 0.0001, hTr = smoothstep(0.5 - hTw, 0.5 + hTw, vWear); // x: waistband, y: side stripe
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(mix(uCloth, uBand, hTr.x), uStripe, hTr.y), hCloth);
   float hF[8] = float[8](vFa.x, vFa.y, vFa.z, vFa.w, vFb.x, vFb.y, vFb.z, vFb.w);
@@ -327,8 +340,9 @@ function material(own, source) {
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(hCol, vec3(1.0), 0.3), 0.55 * hRim);
   // see-through skin (only when the material blends): head end of the neck, hands, feet and the wear stay solid,
   // and a muscle that is lit is solid
-  diffuseColor.a = uIn > 0.5 ? 1.0 - mix(uSee, 0.86, hCloth) * hL * uPaint * vFade : max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), hL);`)
-      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);\n  if (mK > 0.0) roughnessFactor = mix(roughnessFactor, mRough, mK);`)
+  float hGlass = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.0); // edge on: 1
+  diffuseColor.a = uIn > 0.5 ? 1.0 - mix(uSee * (1.0 - 0.8 * hGlass), 0.86, hCloth) * hL * uPaint * vFade : max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), hL);`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);\n  roughnessFactor = mix(roughnessFactor, 0.28, uIn * hL * (1.0 - hCloth)); // the window: a glassy sheen on the skin\n  if (mK > 0.0) roughnessFactor = mix(roughnessFactor, mRough, mK);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${MUSCLE_NORMAL}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * (hAmt * 0.12 + hL * 0.05 + hRim * 0.05) + mix(hCol, vec3(1.0), 0.25) * hWave * 0.45;\n  if (mK > 0.0) totalEmissiveRadiance += uMGlow * mK;`);
   };
@@ -928,6 +942,8 @@ export async function loadBody(sex, loader) {
   mesh.renderOrder = 1; // when it blends: after its own depth (0.5), before the brows and lashes (2)
   const depth = new THREE.Mesh(geo, depthMaterial(own));
   depth.frustumCulled = false; depth.renderOrder = 0.5; depth.visible = false; depth.name = 'skin-depth';
+  const inner = new THREE.Mesh(geo, material(own, src.material, true));
+  inner.frustumCulled = false; inner.visible = false; inner.name = 'inner';
   mesh.name = `body-${sex}`;
   const head = new THREE.Group(); head.name = 'head';
   for (const o of extras) {
@@ -935,7 +951,7 @@ export async function loadBody(sex, loader) {
     const part = new THREE.Mesh(o.geometry, o.material); part.name = o.name; part.renderOrder = o.renderOrder;
     dressHead(part, own, own.skin); head.add(part);
   }
-  mesh.add(head, depth);
+  mesh.add(head, depth, inner);
   // Where the skin fades (aFade: 1) and where it stays solid (0): the head end of the neck, the hands, the feet.
   // By where a point lies at rest, against the landmarks and the lower rim of the head's skin, so the same
   // measure serves the muscles under the skin (fadeAt) and no vertex order is assumed.
@@ -1046,8 +1062,9 @@ export async function loadBody(sex, loader) {
      * Fades the skin, 0..1, to show what is under it; head, hair, hands, feet and wear stay as they are.
      * Picking is not affected. (The amount is one for all bodies: bodyUniforms.uSkin.)
      */
-    fade(v, inside = false) {
+    fade(v, inside = false, flesh = false) {
       const see = v < 0.999 || inside;
+      inner.visible = inside && flesh; // (flesh: the painted sculpt under the window, not the anatomy pieces)
       bodyUniforms.uIn.value = inside ? 1 : 0;
       bodyUniforms.uSkin.value = v < 0.999 ? v : 1;
       bodyUniforms.uLift.value = see ? 0.006 : 0;

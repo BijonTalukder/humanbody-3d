@@ -623,10 +623,20 @@ function softenNormals(geo, passes = 2) {
   }
   N.needsUpdate = true;
 }
+// The anatomy pieces under a window in the skin read as a separate layer stuck under it, ragged where they were
+// stretched to a gym body. Off: what is lit is the sculpt itself, painted as muscle (its forms are the gym body's own).
+let usePieces = false;
 function showInside(w = litNow) {
   litNow = w;
   if (fitDebug) return;
-  const any = view === 'body' && Object.values(w).some((v) => v > 0.1);
+  const lit = view === 'body' && Object.values(w).some((v) => v > 0.1), any = usePieces && lit;
+  if (!usePieces) { // the painted sculpt under a window of glass
+    for (const k in fitThere) if (fitThere[k]) fitThere[k].visible = false;
+    for (const k in shells) shells[k].visible = false;
+    insideOn = lit;
+    if (body && view === 'body') body.fade(1, lit, true);
+    return;
+  }
   if (any && !fits[sex] && bodies[sex]) { const which = sex; fits[which] = loadFitted(which).then((g) => { fitThere[which] = g; showInside(); return g; }, (err) => { console.error(err); return null; }); }
   for (const k in fitThere) {
     const g = fitThere[k]; if (!g) continue;
@@ -672,7 +682,7 @@ function syncFitted() {
 function applySkin() {
   const there = fitDebug && !!fitThere[sex];
   bodyUniforms.uMuscle.value = fitDebug ? 0 : 1 - skinAlpha;
-  if (body && view === 'body') body.fade(there ? skinAlpha : 1, insideOn); // (debug: see-through skin over the fitted pieces, once they are there)
+  if (body && view === 'body') body.fade(there ? skinAlpha : 1, insideOn, !usePieces); // (debug: see-through skin over the fitted pieces, once they are there)
   const el = $('skin-slider');
   el.classList.toggle('busy', fitDebug && view === 'body' && skinAlpha < 1 && !there && !!fits[sex]);
   el.style.setProperty('--v', skinAlpha.toFixed(4));
@@ -1692,6 +1702,8 @@ renderer.setAnimationLoop(frame);
 
 // handy while developing and for automated checks
 const dev = (window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween, skinOpacity, hold: null, fits, fitLook,
+  /** The anatomy pieces under a window in the skin, instead of the painted sculpt, for what is lit (comparison). */
+  usePieces(on = true) { usePieces = !!on; showInside(); return usePieces; },
   /** Shows a fit that is not baked yet (an ArrayBuffer in the file's format) in place of the file's. */
   async setFitted(which, buf) {
     fitDebug = true;
