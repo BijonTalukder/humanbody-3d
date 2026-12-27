@@ -11,7 +11,7 @@ const INDEX = Object.fromEntries(GROUPS.map((g, i) => [g.id, i + 1]));
 // The look of the muscles (uMuscle = 1). Colours are those of the surface itself; the light makes them lighter.
 //   fibre: how much lighter and darker the fibres make the colour; bump: how deep they are for the light;
 //   rough: roughness of the flesh (the tendons are a little rougher); groove: how dark the line between two muscles is.
-export const MUSCLE_LOOK = { muscle: 0xb24a3c, tendon: 0xd9a596, shade: 0x6a2018, glow: 0x1c0806, fibre: 0.4, bump: 1.0, rough: 0.42, groove: 0.5 }; // the red of an anatomy plate, tendons and sheaths a pale flesh that runs into it (white ends read as pieces apart), a little sheen
+export const MUSCLE_LOOK = { muscle: 0xb24a3c, tendon: 0xe8dcd2, shade: 0x6a2018, glow: 0x1c0806, fibre: 0.4, bump: 1.0, rough: 0.42, groove: 0.5 }; // the red of an anatomy plate; tendons and sheaths a glossy off-white (a pale flesh read as skin showing through), the muscle running into them over a few millimetres; a little sheen
 const CAP = 0.02; // metres: the border distances of the paint run up to here (tools/paint-dev.js)
 
 export const bodyUniforms = {
@@ -169,7 +169,7 @@ const MUSCLE_COLOUR = /* glsl */ `
     // a lit muscle is the same flesh in the colour of its group: fibres, bellies and tendons stay to be seen
     const vec3 mLum = vec3(0.3, 0.55, 0.15);
     vec3 mDye = hCol * clamp(1.35 * dot(uMCol, mLum) / max(dot(hCol, mLum), 0.01), 0.0, 1.4); // the group's hue, as dark as flesh: dyed muscle, not paint
-    vec3 mC = mix(mix(uMCol, mDye, 0.88 * hL), mix(uMTendon, mix(uMTendon, mDye * 1.5, 0.5), hL), mT) * (1.0 + uMLook.x * mS * mH);
+    vec3 mC = mix(mix(uMCol, mDye, 0.88 * hL), mix(uMTendon, mix(uMTendon, mDye * 1.5, 0.3), hL), mT) * (1.0 + uMLook.x * mS * mH);
     // between two muscles: a dark line that is soft towards the bellies, and beside it the pale edge of the sheath
     float mGw = max(0.0008, 0.9 * mPx), mEw = max(0.0028, 2.0 * mPx);
     float mGroove = 1.0 - smoothstep(0.2 * mGw, mGw, mD), mEdge = 1.0 - smoothstep(mGw, mGw + mEw, mD);
@@ -179,7 +179,7 @@ const MUSCLE_COLOUR = /* glsl */ `
     mC *= 1.0 - uMLook.w * mGroove * min(1.0, 0.002 / mGw) * (1.0 - 0.8 * mT) * mCut;
     float mBelly = smoothstep(0.0, 0.011, mD);
     mC *= mix(mix(1.0, 0.74, mCut), 1.0, mBelly * (2.0 - mBelly)); // a belly is fullest in its middle, and falls away to the line
-    mRough = uMLook.z + 0.12 * mT - 0.1 * mS * mH;
+    mRough = uMLook.z - 0.16 * mT - 0.1 * mS * mH; // tendon: smooth and glossy, as a sheath of fibres is
     diffuseColor.rgb = mix(diffuseColor.rgb, mC, mK);
   }`;
 const MUSCLE_NORMAL = /* glsl */ `
