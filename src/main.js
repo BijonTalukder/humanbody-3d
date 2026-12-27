@@ -822,19 +822,19 @@ let partsShown = null; // { id, parts (lowest first) } while the parts of a one-
 function startGather(id, side) {
   $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; gather.side = 0; muscleTints = new Map(); $('pin').classList.remove('wait', 'pulse', 'lefty');
   if (!id || !body || lessMotion.matches) return;
-  // of one side (the two are the same muscles); and only what the trainer's table counts to this group, when that leaves a few
-  let list = body.musclesIn(id, side || 1, 6);
-  const mine = list.filter((m) => muscleOf(m.title)?.group === id);
-  list = (mine.length ? mine : list).slice(0, 4);
-  // one muscle of its own that is trained in parts (upper, mid and lower chest): the parts are what is gathered
+  // One rule for every group and both bodies. A group the gym trains in parts (chest: upper, mid, lower) shows those
+  // parts first; a tap on one then says which muscle it is. Any other group shows its own muscles, as the trainer's
+  // table counts them (never a neighbour's that the map happens to name there); one muscle alone needs no gathering.
   const g = GROUP_BY_ID[id];
+  let list = [];
   partsShown = null;
-  if (list.length < 2 && g.parts) {
+  if (g.parts) {
     const parts = g.parts.slice().sort((a, b) => a.range[0] - b.range[0]);
     const at = body.partsIn(id, side || 1, parts.map((q) => q.range));
     list = parts.map((q, i) => at[i] && { title: `${g.id}/${q.id}`, name: q.label, at: at[i].at }).filter(Boolean);
-    if (list.length >= 2) partsShown = { id, parts };
+    if (list.length >= 2) partsShown = { id, parts }; else list = [];
   }
+  if (!list.length) list = body.musclesIn(id, side || 1, 8).filter((m) => muscleOf(m.title)?.group === id).slice(0, 4);
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
   muscleTints = tintsFor(id, list.map((m) => m.title));
