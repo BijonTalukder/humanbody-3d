@@ -758,7 +758,7 @@ function stepReveal(now) {
 // to the pin of the group, where they become one. So it is seen that the exercises listed are for all of them.
 const gather = { t0: -1, dots: [] };
 function startGather(id, side) {
-  $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = [];
+  $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; $('pin').classList.remove('wait', 'pulse');
   if (!id || !body || lessMotion.matches) return;
   // of one side (the two are the same muscles); and only what the trainer's table counts to this group, when that leaves a few
   let list = body.musclesIn(id, side || 1, 6);
@@ -766,11 +766,14 @@ function startGather(id, side) {
   list = (mine.length ? mine : list).slice(0, 4); // one muscle of its own (the deltoid): no dots, it is not a gathering
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); $('gather').append(svg);
+  $('pin').classList.add('wait'); // the name of the group comes when the dots have met
   gather.dots = list.map((m, i) => {
     const el = document.createElement('div'); el.className = 'g-dot'; el.style.setProperty('--c', colour);
     el.innerHTML = `<i></i><span>${esc(muscleOf(m.title)?.name || m.title)}</span>`;
     $('gather').append(el);
-    return { el, at: m.at, turn: (i % 2 ? -1 : 1) * (1.1 + 0.35 * i), delay: i * 0.09 };
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); line.style.stroke = colour; svg.append(line);
+    return { el, line, at: m.at, turn: (i % 2 ? -1 : 1) * (1.1 + 0.35 * i), delay: i * 0.09 };
   });
   gather.t0 = performance.now() + 450; // after the muscle has opened
 }
@@ -778,7 +781,7 @@ const gPos = new THREE.Vector3();
 function stepGather(now, pinX, pinY) {
   if (gather.t0 < 0) return;
   const t = (now - gather.t0) / 1000, SHOW = 1.1, FLY = 0.9;
-  if (t > SHOW + FLY + 0.5) { $('gather').innerHTML = ''; gather.t0 = -1; $('pin').classList.remove('pulse'); return; }
+  const done = t > SHOW + FLY + 0.6; // after that the lines stay, from each muscle to the name of the group, while it is chosen
   let landed = 0;
   for (const d of gather.dots) { gPos.copy(d.at).project(camera); d.x0 = (gPos.x * 0.5 + 0.5) * window.innerWidth; d.y0 = (-gPos.y * 0.5 + 0.5) * window.innerHeight; }
   // the names must not lie on one another: on each side of the pin they are spread at least a line apart
@@ -790,15 +793,23 @@ function stepGather(now, pinX, pinY) {
     const x0 = d.x0, y0 = d.y0;
     const k = Math.min(1, Math.max(0, (t - SHOW - d.delay) / FLY)), e = k * k * (3 - 2 * k);
     // winding in: the way from the pin to the muscle, shrunk and turned
-    const dx = x0 - pinX, dy = y0 - pinY, a = d.turn * Math.PI * e, r = 1 - e, c = Math.cos(a), s = Math.sin(a);
-    const x = pinX + r * (dx * c - dy * s), y = pinY + r * (dx * s + dy * c);
-    d.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-    d.el.style.opacity = t < 0 ? 0 : Math.min(1, (t - d.delay) / 0.25) * (k >= 1 ? 0 : 1);
+    const dx = x0 - pinX, dy = y0 - pinY;
+    const on = (q) => { const a = d.turn * Math.PI * q, r = 1 - q, c = Math.cos(a), s = Math.sin(a); return [pinX + r * (dx * c - dy * s), pinY + r * (dx * s + dy * c)]; };
+    const [x, y] = on(e);
+    // the line it draws behind it: the way it has come
+    let path = '';
+    for (let i = 0, n = Math.max(1, Math.ceil(e * 28)); i <= n; i++) { const [px, py] = on((e * i) / n); path += `${i ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)}`; }
+    d.line.setAttribute('d', path); d.line.style.opacity = k > 0 ? (done ? 0.55 : 0.9) : 0;
+    const back = k >= 1; // landed: the dot is back on its muscle, at the far end of its line
+    d.el.style.transform = `translate(${(back ? x0 : x).toFixed(1)}px, ${(back ? y0 : y).toFixed(1)}px)`;
+    d.el.style.opacity = t < 0 ? 0 : Math.min(1, (t - d.delay) / 0.25);
     d.el.classList.toggle('fly', k > 0);
     d.el.classList.toggle('left', x0 < pinX);
     if (k >= 1) landed++;
   }
-  $('pin').classList.toggle('pulse', landed === gather.dots.length);
+  const all = landed === gather.dots.length;
+  $('pin').classList.toggle('pulse', all && !done);
+  if (all) $('pin').classList.remove('wait');
 }
 function relight() {
   const w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
@@ -882,7 +893,7 @@ function select(s, part = null, normal = null, fly = true) {
 
 let selMuscle = null; // Body view: one muscle of the chosen group ({ id, title, part, side }), by a second tap
 function selectMuscle(m) {
-  $('gather').innerHTML = ''; gather.t0 = -1;
+  $('gather').innerHTML = ''; gather.t0 = -1; $('pin').classList.remove('wait', 'pulse');
   selMuscle = m; exercise = null; stopDemo(); listLimit = 30; selPart = null;
   body?.lightMuscle(m ? m.id : null, false);
   renderPanel(); relight(); onResize();
