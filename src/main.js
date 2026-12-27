@@ -1035,7 +1035,15 @@ window.addEventListener('pointerup', (e) => {
     if (g && g.id === selGroup && !exercise) {
       // a second tap inside the chosen group: the one muscle under the finger (again on it: back to the group)
       const r = canvas.getBoundingClientRect();
-      const m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+      let m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+      // The tap is inside this group, so it is on one of this group's muscles. Where the muscle map has a gap there, or
+      // names a muscle of another group, it is the muscle of the group that lies nearest the tapped point.
+      const own = body.musclesIn(g.id, g.side || 1, 6).filter((x) => muscleOf(x.title)?.group === g.id);
+      if (own.length && !(m && own.some((x) => x.title === m.title))) {
+        aim(e);
+        const hit = raycaster.intersectObject(body.mesh, false)[0]?.point;
+        if (hit) { hit.x = Math.abs(hit.x) * (g.side || 1); const near = own.reduce((a, b) => (a.at.distanceToSquared(hit) < b.at.distanceToSquared(hit) ? a : b)); m = { id: 0, title: near.title, part: '', side: g.side > 0 ? 'Left' : 'Right', kind: 'muscle' }; }
+      }
       if (m) { m.part = ''; aim(e); // the whole muscle, as the dots name it (its heads are not picked apart here)
         m.at = raycaster.intersectObject(body.mesh, false)[0]?.point || null; }
       selectMuscle(m && m.title !== selMuscle?.title ? m : null);
