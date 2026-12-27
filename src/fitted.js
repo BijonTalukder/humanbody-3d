@@ -19,9 +19,38 @@ export function decodeFit(buf) {
   };
 }
 
+/** aTone of what is not muscle: how much of the tendon's colour it has, the rest being the muscle's. */
+export const TONE = 0.5;
+
+/** Normals of a piece of loose triangles: those of the faces, summed over the vertices that share a place. */
+function smoothNormals(geo, pos, n) {
+  const index = geo.index.array, slot = new Map(), at = new Uint32Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 3) {
+    const key = pos[j] * 4294967296 + pos[j + 1] * 65536 + pos[j + 2]; // three 16 bit numbers: exact in a double
+    let k = slot.get(key);
+    if (k === undefined) slot.set(key, (k = slot.size));
+    at[i] = k;
+  }
+  const sum = new Float32Array(slot.size * 3);
+  for (let f = 0; f < index.length; f += 3) {
+    const a = index[f] * 3, b = index[f + 1] * 3, c = index[f + 2] * 3;
+    const ux = pos[c] - pos[b], uy = pos[c + 1] - pos[b + 1], uz = pos[c + 2] - pos[b + 2];
+    const vx = pos[a] - pos[b], vy = pos[a + 1] - pos[b + 1], vz = pos[a + 2] - pos[b + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx; // (c - b) x (a - b), as computeVertexNormals has it
+    for (const v of [a, b, c]) { const k = at[v / 3] * 3; sum[k] += x; sum[k + 1] += y; sum[k + 2] += z; }
+  }
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const k = at[i] * 3, x = sum[k], y = sum[k + 1], z = sum[k + 2], l = Math.hypot(x, y, z) || 1;
+    out[i * 3] = x / l; out[i * 3 + 1] = y / l; out[i * 3 + 2] = z / l;
+  }
+  geo.setAttribute('normal', new THREE.BufferAttribute(out, 3));
+}
+
 /**
  * The fitted pieces as a group.
  *   pieces: [{ name, index, count, mirrored, material, data }] in the order of the file
+ *   kind: 'muscle' | 'tendon' | 'ligament' | 'cartilage' (optional; without it a piece counts as muscle)
  * A piece's positions stay as they are in the file (16 bit); its matrix puts them in the world. Pieces whose
  * mesh in the model mirrors were written mirrored and are mirrored back here, which keeps their triangles
  * facing outwards.
@@ -29,6 +58,10 @@ export function decodeFit(buf) {
  *   gets `aUnder` (that number), for the material to leave out what lies under solid skin, and a piece that lies
  *   under solid skin altogether (face, hand, foot) is not drawn and not raycast: userData.under, visible = false.
  *   The group's userData.pieces counts both: { drawn, hidden }.
+ * Every vertex also gets `aTone`: 0 on a muscle, TONE on a tendon, ligament or cartilage (one material for all).
+ * A piece that comes as loose triangles (no shared vertices: flat facets, which read as fur) gets normals that are
+ * smooth across vertices at the same place; its vertices stay as they are, in number and order.
+ * userData.ms: what each costs, { normals (computeVertexNormals), smooth }.
  */
 export function buildFitted(fit, pieces, fadeAt = null) {
   if (fit.meshes !== pieces.length) throw new Error(`the fit has ${fit.meshes} pieces, the model ${pieces.length}`);
@@ -37,6 +70,8 @@ export function buildFitted(fit, pieces, fadeAt = null) {
   const plain = new THREE.Matrix4().set(s, 0, 0, x0, 0, s, 0, y0, 0, 0, s, z0, 0, 0, 0, 1);
   const flip = new THREE.Matrix4().set(-s, 0, 0, x0 + s, 0, s, 0, y0, 0, 0, s, z0, 0, 0, 0, 1);
   let at = 0, hidden = 0;
+  const ms = { normals: 0, smooth: 0 };
+  let t0;
   pieces.forEach((p, m) => {
     const n = fit.counts[m];
     if (n !== p.count) throw new Error(`piece ${m} (${p.name}) has ${p.count} vertices, the fit ${n}`);
@@ -57,7 +92,13 @@ export function buildFitted(fit, pieces, fadeAt = null) {
       geo.setAttribute('aUnder', new THREE.BufferAttribute(under, 1, true));
     }
     const hide = seen < UNDER;
-    if (!hide) geo.computeVertexNormals();
+    geo.setAttribute('aTone', new THREE.BufferAttribute(new Uint8Array(n).fill(!p.kind || p.kind === 'muscle' ? 0 : Math.round(TONE * 255)), 1, true));
+    if (!hide) {
+      t0 = performance.now();
+      // loose triangles have about as many corners as vertices; a mesh with shared vertices some six times as many
+      if (p.index.count < n * 2) { smoothNormals(geo, fit.pos.subarray(at * 3, (at + n) * 3), n); ms.smooth += performance.now() - t0; }
+      else { geo.computeVertexNormals(); ms.normals += performance.now() - t0; }
+    }
     const mesh = new THREE.Mesh(geo, p.material);
     mesh.name = p.name; mesh.userData = { ...(p.data || {}), under: hide };
     if (hide) { mesh.visible = false; mesh.raycast = () => {}; hidden++; } // (a raycaster does not look at `visible`)
@@ -67,5 +108,6 @@ export function buildFitted(fit, pieces, fadeAt = null) {
     at += n;
   });
   group.userData.pieces = { drawn: pieces.length - hidden, hidden };
+  group.userData.ms = { normals: +ms.normals.toFixed(1), smooth: +ms.smooth.toFixed(1) };
   return group;
 }

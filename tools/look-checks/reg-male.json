@@ -1,0 +1,275 @@
+{
+ "sex": "male",
+ "cleanLoad": [],
+ "at1": {
+  "v": 1,
+  "now": "100",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "",
+  "chips": 0,
+  "group": null,
+  "uSkin": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "calls1": {
+  "calls": 10,
+  "tris": 119612
+ },
+ "click1": {
+  "v": 1,
+  "now": "100",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1004,
+   263,
+   1062,
+   638
+  ],
+  "panel": [
+   1076,
+   14,
+   1426,
+   886
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "dragStart": {
+  "v": 0.75,
+  "now": "75",
+  "busy": true,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 1,
+  "transparent": false,
+  "fit": ""
+ },
+ "fitLoadMs": 1012,
+ "at05": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 0.5,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "calls05": {
+  "calls": 471,
+  "tris": 1822850
+ },
+ "pieces": {
+  "drawn": 460,
+  "hidden": 306,
+  "visibleMeshes": 460
+ },
+ "click05": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1004,
+   263,
+   1062,
+   638
+  ],
+  "panel": [
+   1076,
+   14,
+   1426,
+   886
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 0.5,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "chip": "Upper4",
+ "at0panel": {
+  "v": 0,
+  "now": "0",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1004,
+   263,
+   1062,
+   638
+  ],
+  "panel": [
+   1076,
+   14,
+   1426,
+   886
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 0,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "byCall": {
+  "v": 0.3,
+  "now": "30",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 0.3,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "tone": "Tone: Grey",
+ "keyHome": 1,
+ "musclesView": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": false,
+  "rect": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 0.5,
+  "transparent": true,
+  "fit": "fit-male:false"
+ },
+ "backToBody": {
+  "v": 0.5,
+  "now": "50",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   1368,
+   263,
+   1426,
+   638
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 0.5,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "phoneTouch": {
+  "v": 0.35,
+  "now": "35",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   330,
+   235,
+   382,
+   610
+  ],
+  "panel": null,
+  "title": "Chest",
+  "chips": 4,
+  "group": null,
+  "uSkin": 0.35,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "phoneTap": {
+  "v": 0.35,
+  "now": "35",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   330,
+   62,
+   382,
+   347
+  ],
+  "panel": [
+   8,
+   397,
+   382,
+   836
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 0.35,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "phonePanelDrag": {
+  "v": 0,
+  "now": "0",
+  "busy": false,
+  "shown": true,
+  "rect": [
+   330,
+   62,
+   382,
+   347
+  ],
+  "panel": [
+   8,
+   397,
+   382,
+   836
+  ],
+  "title": "Chest",
+  "chips": 4,
+  "group": "chest",
+  "uSkin": 0,
+  "transparent": true,
+  "fit": "fit-male:true"
+ },
+ "log": []
+}

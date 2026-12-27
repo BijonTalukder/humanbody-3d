@@ -1,0 +1,91 @@
+{
+ "sex": "male",
+ "size": [
+  1440,
+  900,
+  1
+ ],
+ "gpu": "ANGLE (Intel, Vulkan 1.4.318 (Intel(R) UHD Graphics 770 (ADL-S GT1) (0x00004680)), Intel open-source Mesa driver)",
+ "buffer": [
+  1440,
+  900
+ ],
+ "skin1": {
+  "render+finish ms": {
+   "mean": 0.13,
+   "median": 0.1,
+   "p95": 0.3,
+   "max": 0.6,
+   "calls": 10,
+   "triangles": 119612
+  },
+  "raf ms": {
+   "mean": 20.67,
+   "p95": 16.8,
+   "max": 516.6,
+   "fps": 48.4
+  }
+ },
+ "skin0.5": {
+  "render+finish ms": {
+   "mean": 1.11,
+   "median": 1,
+   "p95": 2,
+   "max": 3.9,
+   "calls": 471,
+   "triangles": 1822850
+  },
+  "raf ms": {
+   "mean": 26.91,
+   "p95": 33.4,
+   "max": 1166.7,
+   "fps": 37.2
+  }
+ },
+ "skin0": {
+  "render+finish ms": {
+   "mean": 1.13,
+   "median": 1,
+   "p95": 1.7,
+   "max": 13,
+   "calls": 471,
+   "triangles": 1822850
+  },
+  "raf ms": {
+   "mean": 25.42,
+   "p95": 33.3,
+   "max": 1066.6,
+   "fps": 39.3
+  }
+ },
+ "skin0.5, muscles hidden": {
+  "render+finish ms": {
+   "mean": 0.29,
+   "median": 0.3,
+   "p95": 0.4,
+   "max": 1.8,
+   "calls": 11,
+   "triangles": 203236
+  },
+  "raf ms": {
+   "mean": 18.99,
+   "p95": 16.8,
+   "max": 433.2,
+   "fps": 52.6
+  }
+ },
+ "loadMs": {
+  "skinMask": 6.4,
+  "skinVerts": 41894,
+  "fitVerts": 1221026,
+  "fittedWithMask": [
+   206.2,
+   194.3
+  ],
+  "fittedWithout": [
+   229.6,
+   201.4
+  ]
+ },
+ "log": []
+}

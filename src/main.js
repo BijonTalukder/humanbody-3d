@@ -422,23 +422,46 @@ function applySex() {
 // (whose picking draws the body with its children). It is loaded when the skin is first faded.
 const fits = {}; // sex -> promise of the group (null if it could not be made)
 let skinAlpha = 1;
-/** A muscle's material leaves out what lies under skin that stays solid (aUnder, fitted.js): face, hand, foot. */
-function underSkin(m) {
+// The look of the muscles under the skin (not that of the Muscles view, which has LOOKS): the flesh of an anatomy
+// plate rather than raw red, with tendons and sheets of fascia in a pinkish beige of the same family. The model
+// has no textures: the fibres are sculpted, and it is the shading that shows them.
+const FIT_LOOK = {
+  muscle: 0xaa6858, tendon: 0xcfa594, roughness: 0.68,
+  edge: 0x6a2c24, edgeWidth: 0.8, // form: a surface that turns away from the eye goes towards `edge` (as a colour it is multiplied by)
+  glow: 0x2a0f0a, // a floor under the shadows: flesh is never black
+};
+const fitLook = {
+  uMuscle: { value: new THREE.Color(FIT_LOOK.muscle) }, uTendon: { value: new THREE.Color(FIT_LOOK.tendon) },
+  uEdge: { value: new THREE.Color(FIT_LOOK.edge) }, uEdgeWidth: { value: FIT_LOOK.edgeWidth },
+};
+/**
+ * The material of the fitted pieces, one for all of them (the colour is per vertex: aTone, fitted.js). It leaves out
+ * what lies under skin that stays solid (aUnder): face, hand, foot.
+ */
+function fittedLook(m) {
   m.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; varying float vUnder;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder;');
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder;').replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`);
+    Object.assign(shader.uniforms, fitLook);
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; varying float vUnder; varying float vTone;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(uMuscle, uTendon, vTone);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  float fitFace = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+  diffuseColor.rgb *= mix(uEdge / max(uMuscle, vec3(0.001)), vec3(1.0), smoothstep(0.0, uEdgeWidth, fitFace));`);
   };
+  m.customProgramCacheKey = () => 'h3d-fitted';
   return m;
 }
 function makeFitted(which, buf, b) {
-  const base = fitBase(), mats = {}, pieces = [];
+  const base = fitBase(), pieces = [];
+  const material = withBodyIdle(fittedLook(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: FIT_LOOK.roughness, metalness: 0, emissive: FIT_LOOK.glow })), b.uniforms);
   records.forEach((r, m) => {
     if (r.structure.system !== 'muscular') return;
-    const material = (mats[r.kind] ||= withBodyIdle(underSkin(new THREE.MeshStandardMaterial({ color: LOOKS.color[r.kind][0], roughness: 0.5, metalness: 0 })), b.uniforms));
-    pieces.push({ name: r.mesh.name, index: r.male.index, count: r.male.attributes.position.count, mirrored: base[m].determinant() < 0, material, data: { rec: r } });
+    pieces.push({ name: r.mesh.name, kind: r.kind, index: r.male.index, count: r.male.attributes.position.count, mirrored: base[m].determinant() < 0, material, data: { rec: r } });
   });
   const g = buildFitted(decodeFit(buf), pieces, b.fadeAt);
   g.name = `fit-${which}`;
+  g.userData.material = material;
   g.visible = false;
   scene.add(g);
   return g;
@@ -1060,7 +1083,7 @@ function frame() {
 renderer.setAnimationLoop(frame);
 
 // handy while developing and for automated checks
-const dev = (window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween, skinOpacity, hold: null, fits,
+const dev = (window.__h3d = { THREE, RIGS, applyRig, bodyUniforms, tween, skinOpacity, hold: null, fits, fitLook,
   /** Shows a fit that is not baked yet (an ArrayBuffer in the file's format) in place of the file's. */
   async setFitted(which, buf) {
     const old = await fits[which];
