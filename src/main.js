@@ -692,8 +692,30 @@ function renderWorkouts(g) {
   if (shownList.length > listLimit) rows.push(`<button class="more" data-more="1">Show all ${shownList.length}</button>`);
   $('w-list').innerHTML = rows.join('') || `<p class="muted">No ${place === 'home' ? 'home' : 'gym'} exercises listed for this muscle group. Try the other tab.</p>`;
 }
+// Each group has its own colour (neighbours never the same hue), as on a muscle chart: it is the colour its flesh takes when lit.
+const GROUP_COLOUR = {
+  chest: 0xe2483c, shoulders: 0xf0962c, biceps: 0x3f8fe8, triceps: 0x44a6e6, forearms: 0x9a6be0, abs: 0x58bf48, obliques: 0x35b392,
+  lats: 0x3e86e0, traps: 0x9460dd, midback: 0xe0554a, lowerback: 0x5cba4a, glutes: 0x9b5fdb, abductors: 0xdc6aa6, adductors: 0xc95bb5,
+  quads: 0xf08a2c, hamstrings: 0x57be4c, calves: 0x3fb876,
+};
+// The lit muscle opens from the point that was tapped (bodyUniforms.uRev): a front that runs out over the body.
+const reveal = { t0: -1 };
+const lessMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function openFrom(point) {
+  if (!point || lessMotion.matches) { reveal.t0 = -1; bodyUniforms.uRev.value.w = 9; return; }
+  bodyUniforms.uRev.value.set(point.x, point.y, point.z, 0);
+  reveal.t0 = performance.now();
+}
+function stepReveal(now) {
+  if (reveal.t0 < 0) return;
+  const t = (now - reveal.t0) / 1000, k = Math.min(1, t / 0.9);
+  bodyUniforms.uRev.value.w = t > 1.6 ? 9 : 1.3 * (1 - (1 - k) ** 2.2) + Math.max(0, t - 0.9) * 4; // eases out over the group, then leaves the body
+  if (t > 1.6) reveal.t0 = -1;
+}
 function relight() {
   const w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
+  const main = exercise ? Object.keys(w).find((id) => w[id] === 1) : selGroup;
+  if (GROUP_COLOUR[main]) bodyUniforms.uHi.value.set(GROUP_COLOUR[main]);
   if (hoverGroup && !exercise && !w[hoverGroup]) w[hoverGroup] = 0.05;
   lightGroups(w);
   // a part of the chosen group: the one picked, or the one the open exercise is aimed at
@@ -763,8 +785,8 @@ function select(s, part = null, normal = null, fly = true) {
   if (s && fly) focusOn(s, selectedPart, normal);
 }
 
-function selectGroup(id, side = 0, normal = null, fly = true) {
-  if (id !== selGroup) { exercise = null; stopDemo(); listLimit = 30; selPart = null; }
+function selectGroup(id, side = 0, normal = null, fly = true, point = null) {
+  if (id !== selGroup) { exercise = null; stopDemo(); listLimit = 30; selPart = null; openFrom(id ? point : null); }
   selGroup = id;
   selSide = (id && side) || 0;
   renderPanel();
@@ -827,7 +849,11 @@ window.addEventListener('pointerup', (e) => {
   if (moved > 6 || !quick || !ready) return;
   if (view === 'body') {
     const g = pickGroup(e);
-    if (g) selectGroup(g.id, g.side);
+    if (g) {
+      aim(e);
+      const hit = raycaster.intersectObject(body.mesh, false)[0]; // where on the body at rest: the muscle opens from there
+      selectGroup(g.id, g.side, null, true, hit ? hit.object.worldToLocal(hit.point.clone()) : null);
+    }
     return;
   }
   const hit = pick(e);
@@ -927,7 +953,6 @@ let toneAt = TONES.findIndex((t) => t.id === (localStorage.getItem('h3d-tone') |
 function applyTone() {
   const t = TONES[toneAt];
   setBodyTone(t.color, t.roughness, t.id === 'skin');
-  bodyUniforms.uHi.value.set(t.hi);
   $('btn-tone').textContent = `Tone: ${t.label}`;
 }
 $('btn-tone').onclick = () => { toneAt = (toneAt + 1) % TONES.length; localStorage.setItem('h3d-tone', TONES[toneAt].id); applyTone(); };
@@ -1063,6 +1088,7 @@ function frame() {
   idle.uIdle.value += (want - idle.uIdle.value) * Math.min(1, dt * (want < idle.uIdle.value ? 7 : 1.2));
   if (dev.hold) { idle.uTime.value = dev.hold.time; idle.uIdle.value = dev.hold.idle; } // a fixed moment of the idle motion (checks)
   bodyUniforms.uTime.value = idle.uTime.value;
+  stepReveal(performance.now());
   bodyUniforms.uIdle.value = idle.uIdle.value;
   if (tween.active) {
     tween.t = Math.min(1, tween.t + dt / tween.dur);

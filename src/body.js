@@ -30,6 +30,7 @@ export const bodyUniforms = {
   uMCol: { value: new THREE.Color(MUSCLE_LOOK.muscle) }, uMTendon: { value: new THREE.Color(MUSCLE_LOOK.tendon) },
   uMShade: { value: new THREE.Color(MUSCLE_LOOK.shade) }, uMGlow: { value: new THREE.Color(MUSCLE_LOOK.glow) },
   uMLook: { value: new THREE.Vector4(MUSCLE_LOOK.fibre, MUSCLE_LOOK.bump, MUSCLE_LOOK.rough, MUSCLE_LOOK.groove) },
+  uRev: { value: new THREE.Vector4(0, 0, 0, 9) }, // the lit muscle opening from a tapped point: the point (of the body at rest), and how far it has got, metres
   uMLit: { value: 0 }, // 1 while one muscle is lit (lightMuscle): its measure is in aMs.w
 };
 
@@ -85,9 +86,9 @@ vec3 bodyIdle(vec3 p) {
 // The fibres are ridges of f(u): two sizes, each faded out as it gets smaller than a pixel (no shimmer from afar),
 // lighter and darker in colour, and tilting the normal so that the light runs along them.
 const MUSCLE_GLSL = /* glsl */ `
-uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
+uniform float uMuscle; uniform float uPaint; uniform float uMLit; uniform vec4 uRev; uniform vec3 uMCol; uniform vec3 uMTendon; uniform vec3 uMShade; uniform vec3 uMGlow; uniform vec4 uMLook;
 varying vec4 vMs; varying vec2 vMu; varying vec3 vRest;
-float mK; vec2 mBump; float mRough; vec3 mSx; vec3 mSy;
+float mK; vec2 mBump; float mRough; vec3 mSx; vec3 mSy; float hL; float hWave;
 float mHash(float i) { return fract(sin(i * 127.1) * 43758.5453); }
 // a row of ridges of uneven height, the crest not in the middle: x counts ridges; returns height 0..1 and its slope
 vec2 mRidge(float x) {
@@ -104,13 +105,12 @@ float mNoise(vec3 p) {
   return mix(q.x, q.y, f.x);
 }`;
 const MUSCLE_COLOUR = /* glsl */ `
-  mK = uMuscle * uPaint * vFade * (1.0 - hCloth); mBump = vec2(0.0); mRough = 0.5;
+  float mCan = uPaint * vFade * (1.0 - hCloth); // where there is muscle paint to show
+  mK = max(uMuscle, hL) * mCan; mBump = vec2(0.0); mRough = 0.5;
   vec3 mAbs = abs(vMs.xyz);
   float mD = min(mAbs.x, min(mAbs.y, mAbs.z)) * ${CAP.toFixed(3)}; // metres to the nearest border
   vec2 mDu = vec2(dFdx(vMu.x), dFdy(vMu.x));
-  mSx = dFdx(vViewPosition); mSy = dFdy(vViewPosition);
   if (mK > 0.0) {
-    float mPx = max(length(mSx), length(mSy)); // metres a pixel covers
     float mFw = length(mDu); // of u
     float mT = smoothstep(0.1, 0.9, vMu.y);
     const float P1 = 0.00105, P2 = 0.0041;
@@ -124,13 +124,14 @@ const MUSCLE_COLOUR = /* glsl */ `
     vec2 r3 = mRidge(vMu.x / P3 + 5.3);
     float mH = k1 * 0.5 * (r1.x - 0.36) + k2 * 0.5 * (r2.x - 0.36) + k3 * 0.22 * (r3.x - 0.36);
     mBump = (k1 * 0.00008 * r1.y / P1 + k2 * 0.00026 * r2.y / P2 + k3 * 0.0003 * r3.y / P3) * mDu * (uMLook.y * mS * mK);
-    vec3 mC = mix(uMCol, uMTendon, mT) * (1.0 + uMLook.x * mS * mH);
+    // a lit muscle is the same flesh in the colour of its group: fibres, bellies and tendons stay to be seen
+    vec3 mC = mix(mix(uMCol, hCol, 0.9 * hL), mix(uMTendon, mix(uMTendon, hCol, 0.55), hL), mT) * (1.0 + uMLook.x * mS * mH);
     // between two muscles: a dark line that is soft towards the bellies, and beside it the pale edge of the sheath
     float mGw = max(0.0008, 0.9 * mPx), mEw = max(0.0028, 2.0 * mPx);
     float mGroove = 1.0 - smoothstep(0.2 * mGw, mGw, mD), mEdge = 1.0 - smoothstep(mGw, mGw + mEw, mD);
     // ... drawn in full where the sculpt has a groove (vCav > 0), faintly where two muscles meet on a smooth surface
     float mCut = mix(0.5, 1.0, smoothstep(-0.3, 0.5, vCav));
-    mC = mix(mC, uMTendon * 0.92, 0.3 * mEdge * (1.0 - mT) * mCut);
+    mC = mix(mC, mix(uMTendon, mix(uMTendon, hCol, 0.55), hL) * 0.92, 0.3 * mEdge * (1.0 - mT) * mCut);
     mC *= 1.0 - uMLook.w * mGroove * min(1.0, 0.002 / mGw) * (1.0 - 0.8 * mT) * mCut;
     float mBelly = smoothstep(0.0, 0.011, mD);
     mC *= mix(mix(1.0, 0.74, mCut), 1.0, mBelly * (2.0 - mBelly)); // a belly is fullest in its middle, and falls away to the line
@@ -151,9 +152,9 @@ const MUSCLE_NORMAL = /* glsl */ `
 const MUSCLE_LIT = /* glsl */ `
   if (uMLit > 0.5) {
     float lE = length(vec2(dFdx(vMs.w), dFdy(vMs.w)));
-    float lIn = (lE > 0.000001 ? smoothstep(-0.7, 0.7, vMs.w / lE) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
-    float lLine = lE > 0.000001 ? (1.0 - smoothstep(hPx * 0.6, hPx * 1.25 + 0.35, abs(vMs.w) / lE)) * vFade * (1.0 - hCloth) : 0.0;
-    hCol = mix(hCol, uHi, lIn); hAmt = max(hAmt, 0.94 * lIn); hLine = max(hLine, lLine);
+    float lIn = (lE > 0.000001 ? smoothstep(-hSoft, hSoft, vMs.w / lE * mPx) : step(0.0, vMs.w)) * vFade * (1.0 - hCloth);
+    float lRim = lE > 0.000001 ? (1.0 - smoothstep(0.0, hSoft, abs(vMs.w) / lE * mPx)) * vFade * (1.0 - hCloth) : 0.0;
+    hCol = mix(hCol, uHi, lIn * (1.0 - hL)); hRim = max(hRim * (1.0 - lIn), lRim); hL = max(hL * 0.4, lIn); // the rest of its group stays, paler
   }`;
 
 // The muscles are fitted a hair under the skin and here and there come through it by less than a millimetre.
@@ -221,42 +222,53 @@ function material(own, source) {
   hCloth = smoothstep(0.5 - hCw, 0.5 + hCw, vCloth); // gym wear: a dark matte cloth; a lit muscle is coloured over it
   vec2 hTw = fwidth(vWear) + 0.0001, hTr = smoothstep(0.5 - hTw, 0.5 + hTw, vWear); // x: waistband, y: side stripe
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(mix(uCloth, uBand, hTr.x), uStripe, hTr.y), hCloth);
-  ${MUSCLE_COLOUR}
   float hF[8] = float[8](vFa.x, vFa.y, vFa.z, vFa.w, vFb.x, vFb.y, vFb.z, vFb.w);
   float hW[8] = float[8](vWa.x, vWa.y, vWa.z, vWa.w, vWb.x, vWb.y, vWb.z, vWb.w);
   int hI = 0, hJ = 0; float hA = -1.0, hB = -1.0;
   for (int i = 0; i < 8; i++) { if (hF[i] > hA) { hB = hA; hJ = hI; hA = hF[i]; hI = i; } else if (hF[i] > hB) { hB = hF[i]; hJ = i; } }
   float hD = hA - hB, hE = length(vec2(dFdx(hD), dFdy(hD))); // the slope itself: fwidth would make slanting lines thicker
-  float hPx = clamp(2.9 / length(vViewPosition), 0.55, 1.9); // thinner from afar, so the whole figure stays clean
-  float hLine = hE > 0.00001 ? 1.0 - smoothstep(hPx * 0.6, hPx * 1.25 + 0.35, hD / hE) : 0.0;
-  // only round what is lit, so one of the two groups that meet here has to be: the rest of the body stays clean
-  float hLit = step(0.1, max(hW[hI] / max(hA, 0.001), hW[hJ] / max(hB, 0.001)));
-  hLine *= hLit;
-  float hWt = clamp(hW[hI] / max(hA, 0.001), 0.0, 1.0);
+  mSx = dFdx(vViewPosition); mSy = dFdy(vViewPosition);
+  float mPx = max(length(mSx), length(mSy)); // metres a pixel covers
+  float hSoft = max(0.0035, 1.5 * mPx); // metres: how soft the edge of what is lit is
+  float hPx = clamp(2.9 / length(vViewPosition), 0.55, 1.9);
+  // how much of the group on this side of the border is lit, and of the one on the other side: the lit amount
+  // goes from the one to the other across the border, softly, so the colour ends in the groove and not on a hard line
+  float hWi = clamp(hW[hI] / max(hA, 0.001), 0.0, 1.0), hWj = clamp(hW[hJ] / max(hB, 0.001), 0.0, 1.0);
+  float hT = hE > 0.00001 ? smoothstep(-hSoft, hSoft, hD / hE * mPx) : 1.0;
+  float hWt = hWi;
   // one part of the chosen group: it keeps the full colour, the rest of the group is the same colour but pale
-  // (not the yellow of a helping muscle), and a line is drawn between them
   float pOn = step(0.3, vPartOn) * step(0.5, uPart.x) * step(0.9, hWt);
   float pW = length(vec2(dFdx(vPart), dFdy(vPart))) + 0.00001;
-  float pIn = smoothstep(uPart.y - pW, uPart.y + pW, vPart) * (1.0 - smoothstep(uPart.z - pW, uPart.z + pW, vPart));
+  float pS = hSoft / max(mPx, 0.000001) * pW; // the soft edge, in the measure of the part
+  float pIn = smoothstep(uPart.y - pS, uPart.y + pS, vPart) * (1.0 - smoothstep(uPart.z - pS, uPart.z + pS, vPart));
   float pRest = pOn * (1.0 - pIn);
-  hLine = max(hLine, pOn * (1.0 - smoothstep(hPx * 0.6, hPx * 1.25 + 0.35, min(abs(vPart - uPart.y), abs(vPart - uPart.z)) / pW)));
   float hHover = step(hWt, 0.1) * step(0.01, hWt); // a weight under 0.1 is the pointer resting on a group
-  // pale: on skin by letting the skin through; over the dark cloth that would turn it dark red, so there the
-  // colour itself is made pale
-  hAmt = hHover > 0.5 ? 0.0 : min(0.94, hWt * 2.4) * (1.0 - 0.66 * pRest * (1.0 - hCloth));
-  hCol = mix(vec3(1.0, 0.72, 0.16), uHi, smoothstep(0.5, 0.9, hWt)); // helpers amber, the main muscle red-orange
-  hCol = mix(hCol, vec3(0.5, 0.46, 0.45), 0.66 * pRest * hCloth);
+  float hAi = hWi > 0.1 ? min(1.0, hWi * 2.4) * (1.0 - 0.62 * pRest) : 0.0, hAj = hWj > 0.1 ? min(1.0, hWj * 2.4) : 0.0;
+  hL = mix(hAj, hAi, hT);
+  vec3 hAmber = mix(uHi, vec3(1.0, 0.74, 0.2), 0.8); // helpers of an exercise: amber, the main muscle the colour of its group
+  hCol = mix(mix(hAmber, uHi, smoothstep(0.5, 0.9, hWj)), mix(hAmber, uHi, smoothstep(0.5, 0.9, hWi)), hAi + hAj > 0.0 ? clamp((hAi * hT) / max(hAi * hT + hAj * (1.0 - hT), 0.0001), 0.0, 1.0) : 1.0);
+  // a light rim where lit meets unlit, in the colour of the group
+  float hRim = hE > 0.00001 ? (1.0 - smoothstep(0.0, hSoft, hD / hE * mPx)) * abs(hAi - hAj) : 0.0;
+  hRim = max(hRim, 0.6 * pOn * (1.0 - smoothstep(0.0, pS, min(abs(vPart - uPart.y), abs(vPart - uPart.z)))));
   ${MUSCLE_LIT}
+  // opening from the tapped point: nothing lit beyond the front, a bright front, a glow that dies away behind it
+  float hRd = distance(vRest, uRev.xyz);
+  hWave = hL * (smoothstep(uRev.w - 0.03, uRev.w, hRd) * (1.0 - smoothstep(uRev.w, uRev.w + 0.004, hRd)) + 0.35 * exp(-max(uRev.w - hRd, 0.0) / 0.09) * step(hRd, uRev.w) * step(uRev.w, 4.0));
+  float hOpen = 1.0 - smoothstep(uRev.w - 0.012, uRev.w, hRd);
+  hL *= hOpen; hRim *= hOpen;
+  ${MUSCLE_COLOUR}
+  // where there is no muscle paint to show (the wear, the ends of the limbs): the colour laid over what is there
+  hAmt = hL * (1.0 - mCan) * 0.4;
   diffuseColor.rgb = mix(diffuseColor.rgb, hCol, hAmt);
   diffuseColor.rgb *= 1.0 + 0.22 * hHover; // hover: a little lighter, no colour and no line
-  diffuseColor.rgb *= 1.0 + uCav * (0.22 * max(-vCav, 0.0) - 0.62 * max(vCav, 0.0)) * (1.0 - 0.45 * hAmt);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.035, 0.06), hLine * 0.82);
+  diffuseColor.rgb *= 1.0 + uCav * (0.22 * max(-vCav, 0.0) - 0.62 * max(vCav, 0.0)) * (1.0 - 0.45 * max(hAmt, hL));
+  diffuseColor.rgb = mix(diffuseColor.rgb, mix(hCol, vec3(1.0), 0.3), 0.22 * hRim);
   // see-through skin (only when the material blends): head end of the neck, hands, feet and the wear stay solid,
-  // and a muscle that is lit keeps enough of its colour to be seen over what is under the skin
-  diffuseColor.a = max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), max(hAmt * 0.62, hLine * 0.82));`)
+  // and a muscle that is lit is solid
+  diffuseColor.a = max(mix(1.0, uSkin, vFade * (1.0 - hCloth)), hL);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.78, hCloth);\n  if (mK > 0.0) roughnessFactor = mix(roughnessFactor, mRough, mK);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${MUSCLE_NORMAL}`)
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * hAmt * 0.12;\n  if (mK > 0.0) totalEmissiveRadiance += uMGlow * mK;`);
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n  totalEmissiveRadiance += hCol * (hAmt * 0.12 + hL * 0.05 + hRim * 0.05) + mix(hCol, vec3(1.0), 0.25) * hWave * 0.45;\n  if (mK > 0.0) totalEmissiveRadiance += uMGlow * mK;`);
   };
   return m;
 }
