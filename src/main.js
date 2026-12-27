@@ -442,10 +442,10 @@ const fitLook = {
 function fittedLook(m) {
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, fitLook);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; varying float vUnder; varying float vTone;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone;');
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec3 aTint; varying float vUnder; varying float vTone; varying vec3 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec3 vTint; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(uMuscle, uTendon, vTone);')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint : uMuscle, uTendon, vTone);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   float fitFace = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
   diffuseColor.rgb *= mix(uEdge / max(uMuscle, vec3(0.001)), vec3(1.0), smoothstep(0.0, uEdgeWidth, fitFace));`);
@@ -463,6 +463,7 @@ function makeFitted(which, buf, b) {
   const g = buildFitted(decodeFit(buf), pieces, b.fadeAt);
   g.name = `fit-${which}`;
   g.userData.material = material;
+
   g.visible = false;
   scene.add(g);
   return g;
@@ -483,7 +484,27 @@ let fitDebug = false;
 // What is lit on the body is a window in the skin: under it the real anatomy pieces of the lit groups are drawn, in
 // the colour of the group, and the skin over them is see-through. Until the pieces are loaded the skin is painted instead.
 let insideOn = false, litNow = {};
-const pieceGroup = new Map();
+/** The colours of the muscles of the chosen group, by title: shades around the colour of the group, well apart. */
+let muscleTints = new Map();
+function tintsFor(id, titles) {
+  const base = new THREE.Color(GROUP_COLOUR[id] || 0xff5a36).getHSL({}), out = new Map();
+  const steps = [[0, 0], [0.09, 0.1], [-0.08, -0.1], [0.17, 0.02]]; // hue, lightness
+  titles.forEach((t, i) => { const [h, l] = steps[i % steps.length]; out.set(t, new THREE.Color().setHSL((base.h + h + 1) % 1, base.s, THREE.MathUtils.clamp(base.l + l, 0.35, 0.7))); });
+  return out;
+}
+const pieceGroup = new Map(), tmpTint = new THREE.Color(), tmpTint2 = new THREE.Color();
+/** One colour on every vertex of a fitted piece (one material draws them all, so the colour is in the geometry). */
+function paintPiece(m, c) {
+  const hex = c.getHex();
+  if (m.userData.tintHex === hex) return;
+  m.userData.tintHex = hex;
+  const geo = m.geometry, n = geo.attributes.position.count;
+  let a = geo.attributes.aTint;
+  if (!a) geo.setAttribute('aTint', (a = new THREE.BufferAttribute(new Uint8Array(n * 3), 3, true)));
+  const r = Math.max(1, Math.round(c.r * 255)), g = Math.round(c.g * 255), b = Math.round(c.b * 255);
+  for (let i = 0, d = a.array; i < d.length; i += 3) { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
+  a.needsUpdate = true;
+}
 function showInside(w = litNow) {
   litNow = w;
   if (fitDebug) return;
@@ -497,10 +518,10 @@ function showInside(w = litNow) {
       const r = m.userData.rec;
       if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part));
       m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1;
+      if (m.visible) { const c = muscleTints.get(r.structure.title) || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36); paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind === 'muscle' ? 0.62 : 0.2)); }
     }
   }
   insideOn = any && !!fitThere[sex];
-  if (insideOn) { fitLook.uMuscle.value.set(FIT_LOOK.muscle).lerp(bodyUniforms.uHi.value, 0.5); fitLook.uTendon.value.set(FIT_LOOK.tendon).lerp(bodyUniforms.uHi.value, 0.18); }
   if (body && view === 'body') body.fade(1, insideOn);
 }
 function syncFitted() {
@@ -758,7 +779,7 @@ function stepReveal(now) {
 // to the pin of the group, where they become one. So it is seen that the exercises listed are for all of them.
 const gather = { t0: -1, dots: [] };
 function startGather(id, side) {
-  $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; gather.side = 0; $('pin').classList.remove('wait', 'pulse', 'lefty');
+  $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; gather.side = 0; muscleTints = new Map(); $('pin').classList.remove('wait', 'pulse', 'lefty');
   if (!id || !body || lessMotion.matches) return;
   // of one side (the two are the same muscles); and only what the trainer's table counts to this group, when that leaves a few
   let list = body.musclesIn(id, side || 1, 6);
@@ -766,16 +787,19 @@ function startGather(id, side) {
   list = (mine.length ? mine : list).slice(0, 4); // one muscle of its own (the deltoid): no dots, it is not a gathering
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
+  muscleTints = tintsFor(id, list.map((m) => m.title));
+  showInside();
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); $('gather').append(svg);
   $('pin').classList.add('wait'); // the name of the group comes when the lines have met
   gather.trunk = document.createElementNS('http://www.w3.org/2000/svg', 'path'); gather.trunk.style.stroke = colour; svg.append(gather.trunk);
   gather.knot = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); gather.knot.setAttribute('r', '4'); gather.knot.style.fill = colour; svg.append(gather.knot);
   gather.dots = list.map((m, i) => {
-    const el = document.createElement('div'); el.className = 'g-dot'; el.style.setProperty('--c', colour);
+    const own = `#${muscleTints.get(m.title).getHexString()}`; // its own colour: on its flesh, its dot, its line and its name
+    const el = document.createElement('div'); el.className = 'g-dot'; el.style.setProperty('--c', own);
     el.innerHTML = `<i></i><span>${esc(muscleOf(m.title)?.name || m.title)}</span>`;
     $('gather').append(el);
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); line.style.stroke = colour; line.setAttribute('pathLength', '1'); svg.append(line);
-    const mark = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); mark.setAttribute('r', '5'); mark.setAttribute('class', 'mark'); mark.style.fill = colour; svg.append(mark);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); line.style.stroke = own; line.setAttribute('pathLength', '1'); svg.append(line);
+    const mark = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); mark.setAttribute('r', '5'); mark.setAttribute('class', 'mark'); mark.style.fill = own; svg.append(mark);
     return { el, line, mark, at: m.at, turn: (i % 2 ? -1 : 1) * (1.1 + 0.35 * i), delay: i * 0.09 };
   });
   $('gather').append(svg); // over the names: a dot is never hidden under the name of its neighbour
@@ -834,9 +858,24 @@ function stepGather(now) {
   $('pin').classList.toggle('pulse', q >= 1 && t < latest + TRUNK + 0.5);
   return [lx, jy];
 }
+// What is lit comes and goes gradually (bodyUniforms.uLitK): nothing snaps on or off. Going out, the old groups stay
+// lit while they fade, and are only then let go.
+const litFade = { k: 0, to: 0, held: null };
+function stepLit(dt) {
+  if (litFade.k === litFade.to) return;
+  const step = dt / (litFade.to ? 0.45 : 0.38);
+  litFade.k = litFade.to ? Math.min(1, litFade.k + step) : Math.max(0, litFade.k - step);
+  bodyUniforms.uLitK.value = litFade.k * litFade.k * (3 - 2 * litFade.k);
+  if (!litFade.k && litFade.held) { litFade.held = null; relight(); }
+}
 function relight() {
-  const w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
-  const main = exercise ? Object.keys(w).find((id) => w[id] === 1) : selGroup;
+  let w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
+  const some = Object.keys(w).length > 0;
+  const key = Object.keys(w).sort().join();
+  if (some) { if (litFade.held || !litFade.to || key !== litFade.key) litFade.k = 0; litFade.key = key; litFade.to = 1; litFade.held = null; litFade.last = w; bodyUniforms.uLitK.value = litFade.k * litFade.k * (3 - 2 * litFade.k); if (lessMotion.matches) { litFade.k = 1; bodyUniforms.uLitK.value = 1; } }
+  else if (litFade.k > 0 && litFade.last && !lessMotion.matches) { litFade.to = 0; litFade.held = litFade.last; w = { ...litFade.last }; }
+  else { litFade.to = 0; litFade.k = 0; litFade.last = null; }
+  const main = litFade.held ? null : exercise ? Object.keys(w).find((id) => w[id] === 1) : selGroup;
   if (GROUP_COLOUR[main]) {
     // the one muscle picked inside the group: a neighbouring hue, lighter, so it stands apart from the rest of its group
     const hsl = bodyUniforms.uHi2.value.set(GROUP_COLOUR[main]).getHSL({});
@@ -916,9 +955,9 @@ function select(s, part = null, normal = null, fly = true) {
 
 let selMuscle = null; // Body view: one muscle of the chosen group ({ id, title, part, side }), by a second tap
 function selectMuscle(m) {
-  $('gather').innerHTML = ''; gather.t0 = -1; $('pin').classList.remove('wait', 'pulse', 'lefty');
+  if (m) { $('gather').innerHTML = ''; gather.t0 = -1; $('pin').classList.remove('wait', 'pulse', 'lefty'); } else if (selGroup) startGather(selGroup, selSide);
   selMuscle = m; exercise = null; stopDemo(); listLimit = 30; selPart = null;
-  body?.lightMuscle(m ? m.id : null, false);
+  body?.lightMuscle(m ? m.id : null, true);
   renderPanel(); relight(); onResize();
 }
 function selectGroup(id, side = 0, normal = null, fly = true, point = null) {
@@ -992,8 +1031,9 @@ window.addEventListener('pointerup', (e) => {
       // a second tap inside the chosen group: the one muscle under the finger (again on it: back to the group)
       const r = canvas.getBoundingClientRect();
       const m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
-      if (m) { aim(e); m.at = raycaster.intersectObject(body.mesh, false)[0]?.point || null; }
-      selectMuscle(m && m.id !== selMuscle?.id ? m : null);
+      if (m) { m.part = ''; aim(e); // the whole muscle, as the dots name it (its heads are not picked apart here)
+        m.at = raycaster.intersectObject(body.mesh, false)[0]?.point || null; }
+      selectMuscle(m && m.title !== selMuscle?.title ? m : null);
     } else if (g) {
       aim(e);
       const hit = raycaster.intersectObject(body.mesh, false)[0]; // where on the body at rest: the muscle opens from there
@@ -1235,6 +1275,7 @@ function frame() {
   if (dev.hold) { idle.uTime.value = dev.hold.time; idle.uIdle.value = dev.hold.idle; } // a fixed moment of the idle motion (checks)
   bodyUniforms.uTime.value = idle.uTime.value;
   stepReveal(performance.now());
+  stepLit(dt);
   bodyUniforms.uIdle.value = idle.uIdle.value;
   if (tween.active) {
     tween.t = Math.min(1, tween.t + dt / tween.dur);
