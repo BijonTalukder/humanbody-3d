@@ -242,6 +242,10 @@ function paint(m) {
 // window in the skin (uIn) it is what shows: real flesh with the gym body's own forms, in the colours of what is lit,
 // and the skin over it like glass.
 const INNER_DEPTH = 0.004;
+// under the anatomy pieces (when they are shown instead): the same inner body, three centimetres further from the eye
+// in the depth test only, so every piece near the surface is before it and only where none is - a gap between two
+// pieces, a ragged edge of one - the painted muscle shows, in the same colours, and not a hole
+const innerDeep = { value: 0 };
 function material(own, source, inner = false) {
   const m = new THREE.MeshStandardMaterial({ color: tone.color, roughness: tone.roughness, metalness: 0 });
   if (own.skin) m.userData.skin = own.skin;
@@ -253,7 +257,7 @@ function material(own, source, inner = false) {
   }
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, bodyUniforms, own);
-    if (inner) Object.assign(shader.uniforms, { uIn: { value: 0 }, uMuscle: { value: 1 }, uSkin: { value: 1 }, uLift: { value: 0 } });
+    if (inner) Object.assign(shader.uniforms, { uIn: { value: 0 }, uMuscle: { value: 1 }, uSkin: { value: 1 }, uLift: { value: 0 }, uDeep: innerDeep });
     shader.fragmentShader = `#define INNER ${inner ? 1 : 0}\n` + shader.fragmentShader;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${GLSL}`)
@@ -269,8 +273,10 @@ function material(own, source, inner = false) {
          idleWorld.xyz = bodyIdle( idleWorld.xyz );${NORMAL}
          mvPosition = viewMatrix * idleWorld;
          ${LIFT}
-         gl_Position = projectionMatrix * mvPosition;`,
+         gl_Position = projectionMatrix * mvPosition;${inner ? `
+         if (uDeep > 0.0) { float dK = uDeep * 0.03 / max(abs(dot(normalize(transformedNormal), normalize(-mvPosition.xyz))), 0.25); vec4 dP = projectionMatrix * (mvPosition + vec4(normalize(mvPosition.xyz) * dK, 0.0)); gl_Position.z = dP.z / dP.w * gl_Position.w; }` : ''}`,
       );
+    if (inner) shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uDeep;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec3 uCloth; uniform vec3 uBand; uniform vec3 uStripe; varying vec2 vWear; uniform float uCav; uniform vec3 uPart; uniform float uSkin; varying float vFade; varying float vPart; varying float vPartOn; varying float vCav; varying float vCloth; varying vec4 vFa; varying vec4 vFb; varying vec4 vWa; varying vec4 vWb;\nfloat hAmt; vec3 hCol; float hCloth;\n' + MUSCLE_GLSL)
       // Every group has one of eight channels, no two neighbours the same. A channel holds how much of its group
@@ -1064,7 +1070,8 @@ export async function loadBody(sex, loader) {
      */
     fade(v, inside = false, flesh = false) {
       const see = v < 0.999 || inside;
-      inner.visible = inside && flesh; // (flesh: the painted sculpt under the window, not the anatomy pieces)
+      inner.visible = inside && !!flesh; // flesh: true, the painted sculpt under the window; 'under', the same behind the anatomy pieces
+      innerDeep.value = flesh === 'under' ? 1 : 0;
       bodyUniforms.uIn.value = inside ? 1 : 0;
       bodyUniforms.uSkin.value = v < 0.999 ? v : 1;
       bodyUniforms.uLift.value = see ? 0.006 : 0;

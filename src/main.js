@@ -438,6 +438,7 @@ const fitLook = {
   uEdge: { value: new THREE.Color(FIT_LOOK.edge) }, uEdgeWidth: { value: FIT_LOOK.edgeWidth },
   uSweep: { value: new THREE.Vector2(-1, 0) }, // the light that runs along the lit muscles: where it is, 0..1 along each piece, and how bright
   uPuff: { value: 0 }, // how far a belly swells into the gaps round it, metres (as far as the room under the skin allows). Off: along the crumpled normals of the pieces a swell came out rough
+  uFitUnit: { value: 1 }, // units of the pieces in a metre
   uFlex: { value: new THREE.Vector2(0, 0) }, // x: how tensed the lit muscles are, 0..1 (they swell and brighten); y: the swell at 1, in the units of the pieces
 };
 /**
@@ -447,7 +448,7 @@ const fitLook = {
 function fittedLook(m) {
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, fitLook);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; attribute float aRoom; uniform vec2 uFlex; uniform float uPuff; varying float vUnder; varying float vTone; varying vec4 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\n// a belly swells a little into the gaps round it (the figure the pieces come from is slim; a gym body has them packed), never past the skin: at most the room under it less half a millimetre\ntransformed += normalize(objectNormal) * (min(uPuff * (1.0 - aTone), max(aRoom * 0.0255 - 0.0005, 0.0)) + uFlex.x * uFlex.y * (1.0 - aTone));');
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec4 aTint; attribute float aRoom; attribute float aEdge; uniform float uFitUnit; uniform vec2 uFlex; uniform float uPuff; varying float vUnder; varying float vTone; varying vec4 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\n// a belly swells a little into the gaps round it (the figure the pieces come from is slim; a gym body has them packed), never past the skin: at most the room under it less half a millimetre\ntransformed += normalize(objectNormal) * (min(uPuff * (1.0 - aTone), max(aRoom * 0.0255 - 0.0005, 0.0)) + uFlex.x * uFlex.y * (1.0 - aTone));\n// the open edge of a piece (frayed by the fit) sinks under the painted body behind it, a tendon a little under the bellies beside it: their ragged borders are hidden by flesh of the same colour\ntransformed -= normalize(objectNormal) * uFitUnit * (0.004 * (1.0 - aEdge) * (1.0 - aEdge) + 0.0012 * aTone);');
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec4 vTint; uniform vec2 uFlex; uniform vec2 uSweep; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint.rgb : uMuscle, uTendon, vTone * 0.55);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
@@ -469,6 +470,7 @@ function makeFitted(which, buf, b) {
   });
   const fitData = decodeFit(buf);
   const g = buildFitted(fitData, pieces, b.fadeAt);
+  g.userData.size = fitData.size; fitLook.uFitUnit.value = 1 / fitData.size;
   g.userData.swell = 0.0012 / fitData.size; // 1.2 mm (more and they come through the skin in specks), in the units of the pieces
   g.name = `fit-${which}`;
   g.userData.material = material;
@@ -623,9 +625,40 @@ function softenNormals(geo, passes = 2) {
   }
   N.needsUpdate = true;
 }
+/**
+ * aEdge: how far a vertex of a piece lies from the piece's open edge, 0 on it, 1 from EDGE_IN on (along the surface).
+ * The fit stretched the thin edges of the coarse pieces into frayed strips; the material sinks them a few millimetres
+ * under the painted body behind the pieces, which then gives each piece a clean, soft border. Vertices at one place
+ * count as one (loose triangles would be all edge otherwise).
+ */
+const EDGE_IN = 0.006; // metres
+function edgeFalloff(geo, size) {
+  const P = geo.attributes.position.array, idx = geo.index.array, n = P.length / 3, slot = new Map(), at = new Uint32Array(n);
+  for (let i = 0; i < n; i++) { const key = P[i * 3] * 4294967296 + P[i * 3 + 1] * 65536 + P[i * 3 + 2]; let k = slot.get(key); if (k === undefined) slot.set(key, (k = slot.size)); at[i] = k; }
+  const m = slot.size, rep = new Uint32Array(m); for (let i = 0; i < n; i++) rep[at[i]] = i;
+  const uses = new Map(), adj = Array.from({ length: m }, () => []);
+  for (let f = 0; f < idx.length; f += 3) for (let e = 0; e < 3; e++) {
+    const a = at[idx[f + e]], b = at[idx[f + ((e + 1) % 3)]]; if (a === b) continue;
+    const key = a < b ? a * m + b : b * m + a; const u = uses.get(key);
+    if (u === undefined) { uses.set(key, 1); adj[a].push(b); adj[b].push(a); } else uses.set(key, u + 1);
+  }
+  const d = new Float32Array(m).fill(Infinity), k = size / 65535, q = [];
+  for (const [key, u] of uses) if (u === 1) { const a = Math.floor(key / m), b = key % m; d[a] = 0; d[b] = 0; }
+  for (let i = 0; i < m; i++) if (d[i] === 0) q.push(i);
+  // a few sweeps of relaxation from the edge inward (distances along the mesh edges, in metres; cut at EDGE_IN)
+  for (let it = 0; it < 40 && q.length; it++) {
+    const next = [];
+    for (const a of q) { const ia = rep[a] * 3; for (const b of adj[a]) { const ib = rep[b] * 3;
+      const l = d[a] + k * Math.hypot(P[ia] - P[ib], P[ia + 1] - P[ib + 1], P[ia + 2] - P[ib + 2]);
+      if (l < d[b] && l < EDGE_IN) { d[b] = l; next.push(b); } } }
+    q.length = 0; q.push(...new Set(next));
+  }
+  const out = new Uint8Array(n); for (let i = 0; i < n; i++) out[i] = Math.round(255 * Math.min(d[at[i]] / EDGE_IN, 1));
+  geo.setAttribute('aEdge', new THREE.BufferAttribute(out, 1, true));
+}
 // The anatomy pieces under a window in the skin read as a separate layer stuck under it, ragged where they were
 // stretched to a gym body. Off: what is lit is the sculpt itself, painted as muscle (its forms are the gym body's own).
-let usePieces = false;
+let usePieces = true; // the anatomy pieces of what is lit, with the painted body behind them (the user asked for these pieces); false: the painted sculpt alone under glass
 function showInside(w = litNow) {
   litNow = w;
   if (fitDebug) return;
@@ -646,7 +679,7 @@ function showInside(w = litNow) {
       const r = m.userData.rec;
       if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part) || (/^Linea alba/i.test(r.structure.title) ? 'abs' : null)); // (the white line between the two columns of the abs: without it there is a slit)
       m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1 && !rowFor(m)?.hide;
-      if (m.visible && !m.userData.soft) { m.userData.soft = true; softenNormals(m.geometry); }
+      if (m.visible && !m.userData.soft) { m.userData.soft = true; softenNormals(m.geometry); edgeFalloff(m.geometry, g.userData.size); }
       if (m.visible) { const rid = rowId(m), own = muscleTints.get(rid), c = own || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36);
         // (a piece of a group shown by its muscles that has no dot: flesh, hardly tinted, so the named ones stand out)
         // a tendon: the colour of its own belly a step darker (its shader makes it paler again), so that where the two
@@ -664,9 +697,8 @@ function showInside(w = litNow) {
     }
   }
   insideOn = any && !!fitThere[sex];
-  for (const k in shells) shells[k].visible = insideOn && k === sex;
-  if (insideOn && body && !shells[sex]) shells[sex] = makeShell(body);
-  if (body && view === 'body') body.fade(1, insideOn);
+  for (const k in shells) shells[k].visible = false; // (the painted inner body is behind the pieces instead: their gaps and ragged edges show muscle)
+  if (body && view === 'body') body.fade(1, insideOn, 'under');
 }
 function syncFitted() {
   const want = fitDebug && view === 'body' && skinAlpha < 1;
@@ -682,7 +714,7 @@ function syncFitted() {
 function applySkin() {
   const there = fitDebug && !!fitThere[sex];
   bodyUniforms.uMuscle.value = fitDebug ? 0 : 1 - skinAlpha;
-  if (body && view === 'body') body.fade(there ? skinAlpha : 1, insideOn, !usePieces); // (debug: see-through skin over the fitted pieces, once they are there)
+  if (body && view === 'body') body.fade(there ? skinAlpha : 1, insideOn, usePieces ? 'under' : true); // (debug: see-through skin over the fitted pieces, once they are there)
   const el = $('skin-slider');
   el.classList.toggle('busy', fitDebug && view === 'body' && skinAlpha < 1 && !there && !!fits[sex]);
   el.style.setProperty('--v', skinAlpha.toFixed(4));
