@@ -233,6 +233,134 @@ def head_weights(body, head, chin):
         if f > 0: G('head').add([v.index], f, 'ADD')
 
 
+def flex_keys(body, rig, A=0.013):
+    """Shape keys flex.L / flex.R (left at 0): the biceps swelling into a peak a little past the middle of the upper
+    arm, the inner elbow sunk a little so a bent forearm does not cut into the arm, the forearm's flexors a little
+    fuller near the elbow. Made in the rest pose, along the skin's normals; the front of the arm is -y (the palms
+    face the thighs). For poses with a bent, tensed arm (a front double biceps)."""
+    import math
+    me = body.data
+    if not me.shape_keys: body.shape_key_add(name='Basis', from_mix=False)
+    gi = {vg.name: vg.index for vg in body.vertex_groups}
+    front = lambda ax: (Vector((0, -1, 0)) - ax * -ax.y).normalized()
+    for side, sx in (('L', 1), ('R', -1)):
+        ua, fa = rig.data.bones[f'upper_arm.{side}'], rig.data.bones[f'forearm.{side}']
+        S, E, W = ua.head_local, ua.tail_local, fa.tail_local
+        a = E - S; L = a.length; a.normalize()
+        af = W - E; Lf = af.length; af.normalize()
+        f, ff = front(a), front(af)
+        iu, ifo = gi[f'upper_arm.{side}'], gi[f'forearm.{side}']
+        k = me.shape_keys.key_blocks.get(f'flex.{side}') or body.shape_key_add(name=f'flex.{side}', from_mix=False)
+        for v in me.vertices:
+            k.data[v.index].co = v.co
+            if v.co.x * sx < 0.12: continue
+            wu = sum(g.weight for g in v.groups if g.group == iu); wf = sum(g.weight for g in v.groups if g.group == ifo)
+            if wu + wf < 0.05: continue
+            def around(o, ax, fr):
+                d = v.co - o; r = d - ax * d.dot(ax)
+                return d.dot(ax), (r.normalized().dot(fr) if r.length > 1e-6 else 0)
+            t, c = around(S, a, f); t /= L
+            tf, cf = around(E, af, ff); tf /= Lf
+            disp = A * math.exp(-((t - 0.56) / 0.2) ** 2) * max(0, c) ** 1.4 * (wu + wf)
+            disp -= 0.005 * math.exp(-((t - 1.0) / 0.07) ** 2) * max(0, c) ** 2
+            disp += 0.004 * math.exp(-((tf - 0.22) / 0.15) ** 2) * max(0, cf) ** 1.2 * wf
+            k.data[v.index].co = v.co + v.normal * disp
+        k.value = 0.0
+
+
+def warmup(rig, fps=30, name='warmup'):
+    """A warm-up as people do it before training: breathing, shoulder shrugs, shoulder rolls back and forward, the
+    head tipped to each side. Each pose is a turn of a bone in the body's own frame (Blender: x left of the figure,
+    y back, z up); the arm keeps hanging as the shoulder lifts (it takes back most of the shoulder's turn, not all,
+    so it swings a little, as a loose arm does). Every move eases in and out. Keyed every frame on an action of its
+    own; returns the action."""
+    import math
+    from mathutils import Quaternion
+    ease = lambda x: (lambda t: t * t * (3 - 2 * t))(min(1.0, max(0.0, x)))
+    rad = math.radians
+    sh = {s: (rig.data.bones[f'shoulder.{s}'].tail_local - rig.data.bones[f'shoulder.{s}'].head_local).length for s in 'LR'}
+
+    # the moves, one after another: (frames, function of 0..1 -> pose); a pose holds
+    #   up / back: how far the tip of each shoulder goes up / back (m); tilt: the head to his right (+) or left, deg;
+    #   breath: 0 out .. 1 in
+    def shrug(h):  # up in 40 %, held 15 %, down, slower, in 45 %; h: how high (each one a little different)
+        def f(t):
+            u = ease(t / 0.4) if t < 0.55 else 1 - ease((t - 0.55) / 0.45)
+            return {'up': (h * u, h * u), 'back': (0.006 * u, 0.006 * u), 'breath': u}
+        return f
+    def rolls(direction, n):
+        """n turns of the tip of the shoulder without a stop between them: forward, up, back, down (direction 1)
+        or the other way; it grows out of rest over most of the first turn and dies into rest over the last."""
+        def f(t):
+            p = 2 * math.pi * n * t - math.pi / 2  # from the bottom
+            r = 0.4 / n
+            k = ease(t / r) * (1 - ease((t - (1 - r)) / r))
+            u = (0.028 * (math.sin(p) + 1) - 0.004) * k
+            b = -0.034 * math.cos(p) * k * direction
+            return {'up': (u, u), 'back': (b, b), 'breath': 0.5 * (math.sin(p) + 1) * k}
+        return f
+    def tilt(t):  # to his right, held, across to the left, held, back to the middle
+        return {'tilt': 22 * (ease(t / 0.2) - 2 * ease((t - 0.3) / 0.4) + ease((t - 0.8) / 0.2)),
+                'breath': 0.15 * (1 - math.cos(2 * math.pi * t))}
+    def rest(t):
+        return {'breath': 0.5 - 0.5 * math.cos(2 * math.pi * t)}
+    plan = [(45, rest), (52, shrug(0.045)), (57, shrug(0.05)), (49, shrug(0.042)), (20, rest),
+            (180, rolls(1, 3)), (15, rest), (124, rolls(-1, 2)), (20, rest), (120, tilt), (40, rest)]
+    total = sum(n for n, _ in plan)
+
+    def pose_at(frame):
+        f = 0
+        for n, fn in plan:
+            if frame < f + n: return fn((frame - f) / n)
+            f += n
+        return {}
+
+    def rot(axis, a): return Quaternion(axis, a)
+    def world(p, pr):
+        """The turn of each moving bone in the body's frame, for a pose (pr: the pose of his right side, which
+        follows the left a moment late, as no one moves both sides quite together)."""
+        W = {}
+        br = p.get('breath', 0)
+        # the upper back rounds a little as the shoulders come forward, and straightens as they go back
+        fw = -sum(p.get('back', (0, 0))) / 2 / 0.034
+        W['spine'] = rot((1, 0, 0), -rad(1.0) * br + rad(1.0) * fw)
+        W['chest'] = rot((1, 0, 0), -rad(2.2) * br + rad(2.5) * fw)  # the chest rises as he breathes in
+        W['neck'] = rot((0, 1, 0), rad(p.get('tilt', 0)) * 0.55) @ rot((1, 0, 0), rad(0.6) * br + rad(1.0) * fw)
+        W['head'] = rot((0, 1, 0), rad(p.get('tilt', 0))) @ rot((1, 0, 0), rad(0.4) * br)  # the eyes stay level
+        for i, (s, sx) in enumerate((('L', 1), ('R', -1))):
+            u, b = (p, pr)[i].get('up', (0, 0))[i], (p, pr)[i].get('back', (0, 0))[i]
+            # the shoulder bone points out along x: up is a turn about y, back a turn about z
+            q = rot((0, 0, 1), sx * math.asin(max(-0.5, min(0.5, b / sh[s])))) @ \
+                rot((0, 1, 0), -sx * math.asin(max(-0.5, min(0.5, u / sh[s]))))
+            W[f'shoulder.{s}'] = W['chest'] @ q
+            W[f'upper_arm.{s}'] = W['chest'] @ q.slerp(Quaternion(), 0.85)  # the arm hangs on as the shoulder lifts
+        return W
+
+    act = bpy.data.actions.get(name)
+    if act: bpy.data.actions.remove(act)
+    rig.animation_data_create()
+    act = bpy.data.actions.new(name); rig.animation_data.action = act
+    bones = rig.data.bones
+    for pb in rig.pose.bones:
+        pb.rotation_mode = 'QUATERNION'; pb.rotation_quaternion = Quaternion(); pb.location = (0, 0, 0)
+    moving = ['spine', 'chest', 'neck', 'head'] + [f'{n}.{s}' for n in ('shoulder', 'upper_arm') for s in 'LR']
+    def parent_turn(W, b):
+        p = b.parent
+        while p is not None and p.name not in W: p = p.parent
+        return W[p.name] if p is not None else Quaternion()
+    for fr in range(total + 1):
+        W = world(pose_at(fr), pose_at(fr - 3))
+        for n in moving:
+            b = bones[n]; B = b.matrix_local.to_quaternion()
+            # the bone's own turn, in its rest frame, that gives it the turn W[n] in the body's frame under its parent
+            pb = rig.pose.bones[n]
+            pb.rotation_quaternion = B.inverted() @ parent_turn(W, b).inverted() @ W[n] @ B
+            pb.keyframe_insert('rotation_quaternion', frame=fr + 1)
+    sc = bpy.context.scene
+    sc.render.fps = fps; sc.frame_start = 1; sc.frame_end = total + 1
+    return act
+
+
 def report(rig):
     body = bpy.data.objects['Body']
     names = {b.name for b in rig.data.bones}
