@@ -517,9 +517,10 @@ function showInside(w = litNow) {
     for (const m of g.children) {
       const r = m.userData.rec;
       if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part));
-      // one muscle picked: only its own pieces, so its area and its colour are one thing
-      m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1 && (!selMuscle || r.structure.title === selMuscle.title);
-      if (m.visible) { const c = muscleTints.get(r.structure.title) || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36); paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind === 'muscle' ? 0.62 : 0.2)); }
+      m.visible = !m.userData.under && w[pieceGroup.get(m)] > 0.1;
+      if (m.visible) { const c = muscleTints.get(r.structure.title) || tmpTint.set(GROUP_COLOUR[pieceGroup.get(m)] || 0xff5a36); paintPiece(m, tmpTint2.set(r.kind === 'muscle' ? FIT_LOOK.muscle : FIT_LOOK.tendon).lerp(c, r.kind === 'muscle' ? 0.62 : 0.2));
+        // one muscle picked: the window in the skin stays that of its group, the same as before the tap; the other muscles in it go grey
+        if (selMuscle && r.structure.title !== selMuscle.title) paintPiece(m, tmpTint2.set(0x8d8480)); }
     }
   }
   insideOn = any && !!fitThere[sex];
