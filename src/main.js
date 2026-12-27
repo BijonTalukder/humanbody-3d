@@ -622,10 +622,11 @@ function flyTo(target, position, dur = 0.9) {
   tween.t = 0; tween.dur = dur; tween.active = true;
 }
 /** The distance at which a sphere fits into the part of the screen the panel leaves free. */
-function fitDistance(radius) {
+function fitDistance(radius, room = 0) {
   const t = Math.tan(THREE.MathUtils.degToRad(FOV) / 2), H = window.innerHeight;
   const v = Math.atan(t * Math.max(0.3, (H - sheetInset()) / H));
-  const h = Math.atan(t * Math.max(0.3, (window.innerWidth - panelInset()) / H));
+  // room: pixels kept free at the sides (the group's name and the meeting point of its lines go there, off the body)
+  const h = Math.atan(t * Math.max(0.2, (window.innerWidth - panelInset() - room) / H));
   return radius / Math.sin(Math.min(v, h));
 }
 /** Width the panel takes at the right (desktop), height it takes at the bottom (phone). */
@@ -650,7 +651,7 @@ function resetView(dur = 1.0) {
 function focusOn(s, part, normal) {
   focusBox(structureBox(s, part), normal);
 }
-function focusBox(box, normal, from = null) {
+function focusBox(box, normal, from = null, room = 0) {
   if (!box) return;
   const sphere = box.getBoundingSphere(new THREE.Sphere());
   const dir = camera.position.clone().sub(controls.target).normalize();
@@ -663,7 +664,7 @@ function focusBox(box, normal, from = null) {
   }
   dir.y = THREE.MathUtils.clamp(dir.y, -0.25, 0.45);
   dir.normalize();
-  const dist = THREE.MathUtils.clamp(fitDistance(sphere.radius) * 1.3, 0.36, 3.4);
+  const dist = THREE.MathUtils.clamp(fitDistance(sphere.radius, room) * 1.3, 0.36, 3.4);
   flyTo(sphere.center, sphere.center.clone().addScaledVector(dir, dist));
 }
 
@@ -1112,7 +1113,7 @@ function selectGroup(id, side = 0, normal = null, fly = true, point = null) {
     const from = side
       ? camera.position.clone().sub(controls.target).setY(0).normalize()
       : new THREE.Vector3(0, 0, BACK_GROUPS.has(id) ? -1 : 1);
-    focusBox(body.boxOf(id, selSide), normal, from);
+    focusBox(body.boxOf(id, selSide), normal, from, 420);
   }
 }
 const BACK_GROUPS = new Set(['lats', 'traps', 'midback', 'lowerback', 'glutes', 'hamstrings', 'triceps', 'calves']);
