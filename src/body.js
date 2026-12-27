@@ -1086,6 +1086,13 @@ export async function loadBody(sex, loader) {
       for (let i = 0; i < pos.count; i++) if (group[i] === g) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(q); if (d < bd) { bd = d; best = i; } }
       return best < 0 ? null : me[best];
     },
+    /** The point of the skin of a group nearest a point in the world (of any skin, if the group has none), in the world. */
+    skinNear(groupId, world) {
+      const g = INDEX[groupId], q = mesh.worldToLocal(world.clone());
+      let best = -1, bd = Infinity, any = 0, ad = Infinity;
+      for (let i = 0; i < pos.count; i++) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(q); if (d < ad) { ad = d; any = i; } if (group[i] === g && d < bd) { bd = d; best = i; } }
+      return mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(pos, best < 0 ? any : best));
+    },
     /** Where a group lies; on the side of x when its two halves are apart (an arm, a leg). */
     boxOf(id, x = 0) {
       const [l, r] = boxes[INDEX[id]];

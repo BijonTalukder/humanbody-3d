@@ -434,6 +434,7 @@ const FIT_LOOK = {
 const fitLook = {
   uMuscle: { value: new THREE.Color(FIT_LOOK.muscle) }, uTendon: { value: new THREE.Color(FIT_LOOK.tendon) },
   uEdge: { value: new THREE.Color(FIT_LOOK.edge) }, uEdgeWidth: { value: FIT_LOOK.edgeWidth },
+  uFlex: { value: new THREE.Vector2(0, 0) }, // x: how tensed the lit muscles are, 0..1 (they swell and brighten); y: the swell at 1, in the units of the pieces
 };
 /**
  * The material of the fitted pieces, one for all of them (the colour is per vertex: aTone, fitted.js). It leaves out
@@ -442,10 +443,11 @@ const fitLook = {
 function fittedLook(m) {
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, fitLook);
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec3 aTint; varying float vUnder; varying float vTone; varying vec3 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;');
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec3 vTint; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float aUnder; attribute float aTone; attribute vec3 aTint; uniform vec2 uFlex; varying float vUnder; varying float vTone; varying vec3 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = aUnder; vTone = aTone; vTint = aTint;\ntransformed += normalize(objectNormal) * (uFlex.x * uFlex.y * (1.0 - aTone));');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder; varying float vTone; varying vec3 vTint; uniform vec2 uFlex; uniform vec3 uMuscle; uniform vec3 uTendon; uniform vec3 uEdge; uniform float uEdgeWidth;')
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n  if (vUnder < ${UNDER.toFixed(3)}) discard;`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vTint.r + vTint.g + vTint.b > 0.0 ? vTint : uMuscle, uTendon, vTone);' /* aTint: the colour of its muscle while its group is lit (showInside); a piece without it is flesh-coloured */)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * (0.38 * uFlex.x * (1.0 - vTone));')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   float fitFace = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
   diffuseColor.rgb *= mix(uEdge / max(uMuscle, vec3(0.001)), vec3(1.0), smoothstep(0.0, uEdgeWidth, fitFace));`);
@@ -460,7 +462,9 @@ function makeFitted(which, buf, b) {
     if (r.structure.system !== 'muscular') return;
     pieces.push({ name: r.mesh.name, kind: r.kind, index: r.male.index, count: r.male.attributes.position.count, mirrored: base[m].determinant() < 0, material, data: { rec: r } });
   });
-  const g = buildFitted(decodeFit(buf), pieces, b.fadeAt);
+  const fitData = decodeFit(buf);
+  const g = buildFitted(fitData, pieces, b.fadeAt);
+  g.userData.swell = 0.0022 / fitData.size; // 2.2 mm, in the units of the pieces
   g.name = `fit-${which}`;
   g.userData.material = material;
 
@@ -815,16 +819,47 @@ function stepReveal(now) {
   bodyUniforms.uRev.value.w = t > 1.6 ? 9 : 1.3 * (1 - (1 - k) ** 2.2) + Math.max(0, t - 0.9) * 4; // eases out over the group, then leaves the body
   if (t > 1.6) reveal.t0 = -1;
 }
+/** The fitted anatomy of the body that is shown, loaded if it is not yet: a promise of its group (null if it cannot be had). */
+function ensureFit() {
+  const which = sex;
+  if (!fits[which] && bodies[which]) fits[which] = loadFitted(which).then((g) => { fitThere[which] = g; showInside(); return g; }, (err) => { console.error(err); return null; });
+  return fits[which] || Promise.resolve(null);
+}
+/**
+ * The muscles of a group as the anatomy pieces have them: the same pieces that are drawn in the window of the skin, so
+ * what is named, what is coloured and what a tap picks are one thing, on both bodies. Largest first, at most `most`:
+ * [{ title, at (on the skin, in the world), meshes }]. On the side of x.
+ */
+function groupMuscles(id, x = 1, most = 4) {
+  const fit = fitThere[sex];
+  if (!fit || !body) return [];
+  const by = new Map(), v = new THREE.Vector3(); let all = 0;
+  for (const m of fit.children) {
+    const r = m.userData.rec;
+    if (m.userData.under || r.kind !== 'muscle') continue;
+    if (!pieceGroup.has(m)) pieceGroup.set(m, groupOf(r.structure.title, r.part));
+    if (pieceGroup.get(m) !== id) continue;
+    const pos = m.geometry.attributes.position, c = new THREE.Vector3(), step = Math.max(1, Math.floor(pos.count / 300)); let n = 0;
+    for (let i = 0; i < pos.count; i += step) { c.add(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrix)); n++; }
+    c.divideScalar(n);
+    if (c.x * x < 0) continue;
+    let e = by.get(r.structure.title); if (!e) by.set(r.structure.title, (e = { title: r.structure.title, n: 0, c: new THREE.Vector3(), meshes: [] }));
+    e.c.addScaledVector(c, pos.count); e.n += pos.count; all += pos.count; e.meshes.push(m);
+  }
+  return [...by.values()].filter((e) => e.n > all / 16).sort((a, b) => b.n - a.n).slice(0, most)
+    .map((e) => ({ title: e.title, meshes: e.meshes, at: body.skinNear(id, e.c.divideScalar(e.n)) }));
+}
 // A group is several muscles: when it is chosen, a dot starts on each of them, with its name, and they wind in
 // to the pin of the group, where they become one. So it is seen that the exercises listed are for all of them.
 const gather = { t0: -1, dots: [] };
 let partsShown = null; // { id, parts (lowest first) } while the parts of a one-muscle group are coloured
 function startGather(id, side) {
+  if (id && body && !fitThere[sex]) ensureFit().then((g) => { if (g && selGroup === id && !selMuscle) startGather(id, side); }); // its muscles are read from the anatomy pieces
   $('gather').innerHTML = ''; gather.t0 = -1; gather.dots = []; gather.side = 0; muscleTints = new Map(); $('pin').classList.remove('wait', 'pulse', 'lefty');
   if (!id || !body || lessMotion.matches) return;
   // One rule for every group and both bodies. A group the gym trains in parts (chest: upper, mid, lower) shows those
-  // parts first; a tap on one then says which muscle it is. Any other group shows its own muscles, as the trainer's
-  // table counts them (never a neighbour's that the map happens to name there); one muscle alone needs no gathering.
+  // parts first; a tap on one then says which muscle it is. Any other group shows its own muscles, read from the anatomy
+  // pieces that are drawn under the skin there (groupMuscles); one muscle alone needs no gathering.
   const g = GROUP_BY_ID[id];
   let list = [];
   partsShown = null;
@@ -834,7 +869,7 @@ function startGather(id, side) {
     list = parts.map((q, i) => at[i] && { title: `${g.id}/${q.id}`, name: q.label, at: at[i].at }).filter(Boolean);
     if (list.length >= 2) partsShown = { id, parts }; else list = [];
   }
-  if (!list.length) list = body.musclesIn(id, side || 1, 8).filter((m) => muscleOf(m.title)?.group === id).slice(0, 4);
+  if (!list.length) list = groupMuscles(id, side || 1);
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
   muscleTints = tintsFor(id, list.map((m) => m.title));
@@ -878,8 +913,13 @@ function stepGather(now) {
   } // kept while the group is chosen: the name does not jump sides as the view turns
   const side = gather.side, jx = (side > 0 ? hi : lo) + side * 78, jy = my, lx = jx + side * 44;
   // the names of the muscles must not lie on one another
-  let last = -Infinity;
-  for (const d of [...gather.dots].sort((a, b) => a.y0 - b.y0)) { const y = Math.max(d.y0, last + 27); d.el.lastElementChild.style.marginTop = `${(y - d.y0).toFixed(1)}px`; last = y; }
+  // each name sits right beside its own dot; only names that would lie on one another are moved apart
+  const placed = [];
+  for (const d of [...gather.dots].sort((a, b) => a.y0 - b.y0)) {
+    let y = d.y0;
+    for (const q of placed) if (Math.abs(q.x - d.x0) < 170 && y < q.y + 24) y = q.y + 24;
+    d.el.lastElementChild.style.marginTop = `${(y - d.y0).toFixed(1)}px`; placed.push({ x: d.x0, y });
+  }
   let landed = 0, latest = 0;
   for (const d of gather.dots) {
     const k = Math.min(1, Math.max(0, (t - SHOW - d.delay) / FLY)), e = k * k * (3 - 2 * k);
@@ -896,8 +936,7 @@ function stepGather(now) {
     d.mark.setAttribute('cx', d.x0.toFixed(1)); d.mark.setAttribute('cy', d.y0.toFixed(1)); d.mark.style.opacity = back ? 1 : 0;
     d.el.classList.toggle('fly', k > 0);
     d.el.classList.toggle('left', side > 0);
-    // the names in a column beyond the outermost dot, so that none lies on a dot
-    d.el.lastElementChild.style[side > 0 ? 'right' : 'left'] = `${(13 + (side > 0 ? d.x0 - lo : hi - d.x0)).toFixed(1)}px`; d.el.lastElementChild.style[side > 0 ? 'left' : 'right'] = 'auto'; // the names on the side away from the lines
+ // the names on the side away from the lines
     if (back) landed++;
   }
   const q = Math.min(1, Math.max(0, (t - latest) / TRUNK));
@@ -912,6 +951,16 @@ function stepGather(now) {
 // What is lit comes and goes gradually (bodyUniforms.uLitK): nothing snaps on or off. Going out, the old groups stay
 // lit while they fade, and are only then let go.
 const litFade = { k: 0, to: 0, held: null };
+// The lit muscles tense: two beats as they come (a flex, as if shown off), then a slow breath while they stay lit.
+const flex = { t0: -1 };
+function stepFlex(now) {
+  const u = fitLook.uFlex.value, g = fitThere[sex];
+  u.y = g ? g.userData.swell : 0;
+  if (!insideOn || lessMotion.matches || flex.t0 < 0) { u.x = 0; return; }
+  const t = (now - flex.t0) / 1000 - 0.55; // after the skin has opened
+  const beat = (at, len) => { const k = (t - at) / len; return k > 0 && k < 1 ? Math.sin(Math.PI * k) ** 2 : 0; };
+  u.x = Math.max(beat(0, 0.5), 0.75 * beat(0.6, 0.5)) + (t > 1.4 ? 0.1 * (0.5 - 0.5 * Math.cos((t - 1.4) * 1.7)) * Math.min(1, (t - 1.4) / 1.5) : 0);
+}
 function stepLit(dt) {
   if (litFade.k === litFade.to) return;
   const step = dt / (litFade.to ? 0.45 : 0.38);
@@ -923,7 +972,7 @@ function relight() {
   let w = exercise ? weightsFor(exercise) : selGroup ? { [selGroup]: 1 } : {};
   const some = Object.keys(w).length > 0;
   const key = Object.keys(w).sort().join();
-  if (some) { if (litFade.held || !litFade.to || key !== litFade.key) litFade.k = 0; litFade.key = key; litFade.to = 1; litFade.held = null; litFade.last = w; bodyUniforms.uLitK.value = litFade.k * litFade.k * (3 - 2 * litFade.k); if (lessMotion.matches) { litFade.k = 1; bodyUniforms.uLitK.value = 1; } }
+  if (some) { if (litFade.held || !litFade.to || key !== litFade.key) { litFade.k = 0; flex.t0 = performance.now(); } litFade.key = key; litFade.to = 1; litFade.held = null; litFade.last = w; bodyUniforms.uLitK.value = litFade.k * litFade.k * (3 - 2 * litFade.k); if (lessMotion.matches) { litFade.k = 1; bodyUniforms.uLitK.value = 1; } }
   else if (litFade.k > 0 && litFade.last && !lessMotion.matches) { litFade.to = 0; litFade.held = litFade.last; w = { ...litFade.last }; }
   else { litFade.to = 0; litFade.k = 0; litFade.last = null; }
   const main = litFade.held ? null : exercise ? Object.keys(w).find((id) => w[id] === 1) : selGroup;
@@ -1094,15 +1143,17 @@ window.addEventListener('pointerup', (e) => {
     } else if (g && g.id === selGroup && !exercise) {
       // a second tap inside the chosen group: the one muscle under the finger (again on it: back to the group)
       const r = canvas.getBoundingClientRect();
-      let m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
-      // The tap is inside this group, so it is on one of this group's muscles. Where the muscle map has a gap there, or
-      // names a muscle of another group, it is the muscle of the group that lies nearest the tapped point.
-      const own = body.musclesIn(g.id, g.side || 1, 6).filter((x) => muscleOf(x.title)?.group === g.id);
-      if (own.length && !(m && own.some((x) => x.title === m.title))) {
-        aim(e);
-        const hit = raycaster.intersectObject(body.mesh, false)[0]?.point;
-        if (hit) { hit.x = Math.abs(hit.x) * (g.side || 1); const near = own.reduce((a, b) => (a.at.distanceToSquared(hit) < b.at.distanceToSquared(hit) ? a : b)); m = { id: 0, title: near.title, part: '', side: g.side > 0 ? 'Left' : 'Right', kind: 'muscle' }; }
-      }
+      // The muscle under the finger is the anatomy piece under it: the ray of the tap against the pieces of this group
+      // (the ones drawn in the window). Missing them all (between two pieces), it is the nearest of them.
+      let m = null;
+      const own = groupMuscles(g.id, g.side || 1, 8);
+      aim(e);
+      const skinHit = raycaster.intersectObject(body.mesh, false)[0]?.point;
+      if (own.length) {
+        const hit = raycaster.intersectObjects(own.flatMap((x) => x.meshes), false)[0];
+        const got = hit ? own.find((x) => x.meshes.includes(hit.object)) : skinHit ? own.reduce((p, q) => (p.at.distanceToSquared(skinHit) < q.at.distanceToSquared(skinHit) ? p : q)) : null;
+        if (got) m = { id: 0, title: got.title, part: '', side: g.side > 0 ? 'Left' : 'Right', kind: 'muscle' };
+      } else m = body.pickMuscle(renderer, camera, e.clientX - r.left, e.clientY - r.top, r.width, r.height); // (the pieces are not loaded yet)
       if (m) { m.part = ''; aim(e); // the whole muscle, as the dots name it (its heads are not picked apart here)
         m.at = raycaster.intersectObject(body.mesh, false)[0]?.point || null; }
       selectMuscle(m && m.title !== selMuscle?.title ? m : null);
@@ -1349,6 +1400,7 @@ function frame() {
   bodyUniforms.uTime.value = idle.uTime.value;
   stepReveal(performance.now());
   stepLit(dt);
+  stepFlex(performance.now());
   bodyUniforms.uIdle.value = idle.uIdle.value;
   if (tween.active) {
     tween.t = Math.min(1, tween.t + dt / tween.dur);
