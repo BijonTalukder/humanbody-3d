@@ -1062,7 +1062,7 @@ export async function loadBody(sex, loader) {
       }
       const deepest = new Float32Array(N);
       for (let v = 0; v < G.m; v++) if (lit[v]) { if (d[v] === Infinity) d[v] = 0.09; if (d[v] > deepest[grp[v]]) deepest[grp[v]] = d[v]; }
-      for (let i = 0; i < pos.count; i++) { const v = G.weld[i]; out[i * 2 + 1] = lit[v] ? Math.min(1, d[v] / Math.min(0.06, Math.max(0.012, 0.75 * deepest[grp[v]]))) : 0; }
+      for (let i = 0; i < pos.count; i++) { const v = G.weld[i]; out[i * 2 + 1] = lit[v] ? Math.min(1, d[v] / Math.min(0.03, Math.max(0.012, 0.75 * deepest[grp[v]]))) : 0; }
       geo.attributes.aFade.needsUpdate = true;
     },
     /**

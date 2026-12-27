@@ -569,7 +569,8 @@ function paintParts(m, shown, pick, base, k, mul = 1) {
 }
 /**
  * Flesh behind the pieces: the body itself drawn once more in the colour of flesh, a little inside the skin and - in
- * the depth test only - three centimetres further from the eye, so that every piece near the surface is before it and
+ * the depth test only - three centimetres further from the eye along the ray (more where the surface is seen edge on:
+ * there a muscle 1.5 cm under the skin lies 4 cm behind it on the ray, and the side of the shoulder was hidden), so that every piece near the surface is before it and
  * wherever no piece is (between two muscles, where a group has none) one looks at flesh and not into an empty body.
  */
 const shells = {};
@@ -578,9 +579,23 @@ function makeShell(b) {
   const idle = m.onBeforeCompile;
   m.onBeforeCompile = (shader, r) => {
     idle(shader, r);
-    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed -= normalize(objectNormal) * 0.003;')
-      .replace('gl_Position = projectionMatrix * mvPosition;', 'gl_Position = projectionMatrix * mvPosition;\n       vec4 shDeep = projectionMatrix * (mvPosition + vec4(0.0, 0.0, -0.03, 0.0)); gl_Position.z = shDeep.z / shDeep.w * gl_Position.w;');
+    // under a lit group the flesh takes that group's colour (or its parts' colours): where the skin's group reaches
+    // further than the fitted muscle under it (the front of a gym body's broad shoulder) the window still shows it
+    Object.assign(shader.uniforms, { uW: bodyUniforms.uW, uHi: bodyUniforms.uHi, uPT: bodyUniforms.uPT, uPC: bodyUniforms.uPC, uPart: bodyUniforms.uPart });
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aFa; attribute vec4 aFb; attribute vec4 aGa; attribute vec4 aGb; attribute float aPart; varying float sLit; varying float sPart;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  sLit = dot(aFa, vec4(uW[int(aGa.x + 0.5)], uW[int(aGa.y + 0.5)], uW[int(aGa.z + 0.5)], uW[int(aGa.w + 0.5)])) + dot(aFb, vec4(uW[int(aGb.x + 0.5)], uW[int(aGb.y + 0.5)], uW[int(aGb.z + 0.5)], uW[int(aGb.w + 0.5)])); sPart = aPart;\n  transformed -= normalize(objectNormal) * 0.003;')
+      .replace('gl_Position = projectionMatrix * mvPosition;', 'gl_Position = projectionMatrix * mvPosition;\n       float shK = 0.03 / max(abs(dot(normalize(transformedNormal), normalize(-mvPosition.xyz))), 0.25); vec4 shDeep = projectionMatrix * (mvPosition + vec4(normalize(mvPosition.xyz) * shK, 0.0)); gl_Position.z = shDeep.z / shDeep.w * gl_Position.w;');
   };
+  m.onBeforeCompile = ((before) => (shader, r) => {
+    before(shader, r);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uHi; uniform vec4 uPT; uniform vec3 uPC[3]; uniform vec3 uPart; varying float sLit; varying float sPart;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  vec3 sCol = uHi;
+  if (uPT.z > 0.5) sCol = mix(mix(uPC[0], uPC[1], smoothstep(uPT.x - 0.04, uPT.x + 0.04, sPart)), uPC[2], smoothstep(uPT.y - 0.04, uPT.y + 0.04, sPart));
+  float sOn = smoothstep(0.3, 0.9, sLit);
+  if (uPart.x > 0.5) sOn *= mix(0.3, 1.0, smoothstep(uPart.y - 0.04, uPart.y + 0.04, sPart) * (1.0 - smoothstep(uPart.z - 0.04, uPart.z + 0.04, sPart)));
+  diffuseColor.rgb *= mix(1.0, 0.66, sOn); // darker under a lit group (no hue: that was a haze of the colour round the abs), so the gaps between the pieces read as the crevices between muscles`);
+  })(m.onBeforeCompile);
   m.customProgramCacheKey = () => 'h3d-shell';
   const sh = new THREE.Mesh(b.mesh.geometry, m);
   sh.name = 'flesh'; sh.frustumCulled = false; sh.renderOrder = 0.1; sh.raycast = () => {};
@@ -625,7 +640,7 @@ function showInside(w = litNow) {
         // a tendon: the colour of its own belly a step darker (its shader makes it paler again), so that where the two
         // meet - the ragged bands across the abs, the ends of biceps and quads - no edge of colour stands out, only the form
         const tend = r.kind !== 'muscle';
-        paintPiece(m, tmpTint2.set(FIT_LOOK.muscle).lerp(c, own || !muscleTints.size || partsShown ? (selMuscle && rid === selMuscle.title ? 0.82 : 0.66) : 0.25));
+        paintPiece(m, tmpTint2.set(FIT_LOOK.muscle).lerp(c, own || !muscleTints.size || partsShown ? (selMuscle && rid === selMuscle.title ? 0.82 : 0.66) : 0.45)); // (a piece without a dot: of the group's colour too, a step quieter, so the group reads as one packed mass and not as named muscles with brown gaps between them)
         if (tend) paintPiece(m, tmpTint2.multiplyScalar(0.8));
         // (over the red of the flesh, so its fibres and form stay; a piece without a name: of the same mass, a step quieter)
         if (r.kind === 'muscle' && !own && muscleTints.size && !partsShown) paintPiece(m, tmpTint2.multiplyScalar(0.92)); // nearly the pure colour: the same as its dot, its line and its name
@@ -913,7 +928,7 @@ function listRows() {
 }
 // Each group has its own colour (neighbours never the same hue), as on a muscle chart: it is the colour its flesh takes when lit.
 const GROUP_COLOUR = {
-  chest: 0xe2483c, shoulders: 0xf0962c, biceps: 0x3f8fe8, triceps: 0x44a6e6, forearms: 0x9a6be0, abs: 0x58bf48, obliques: 0x35b392,
+  chest: 0xe2483c, shoulders: 0x22aab8 /* teal: the opposite of the skin, so the deltoid is seen through it (orange melted into it) */, biceps: 0x3f8fe8, triceps: 0x44a6e6, forearms: 0x9a6be0, abs: 0x58bf48, obliques: 0x35b392,
   lats: 0x3e86e0, traps: 0x9460dd, midback: 0xe0554a, lowerback: 0x5cba4a, glutes: 0x9b5fdb, abductors: 0xdc6aa6, adductors: 0xc95bb5,
   quads: 0xf08a2c, hamstrings: 0x57be4c, calves: 0x3fb876,
 };
