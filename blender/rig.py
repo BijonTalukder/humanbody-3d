@@ -40,7 +40,15 @@ def build(sex='male', weights=True):
     hands = {sx: finger_lines(body.data, Vector((W.x * sx, W.y, W.z)), Vector(((W - E).x * sx, (W - E).y, (W - E).z)).normalized(), sx) for sx in (1, -1)}
 
     old = bpy.data.objects.get('Rig')
-    if old: bpy.data.objects.remove(old, do_unlink=True)
+    if old:
+        # built before: what hangs on its head bone goes back to the head first, where it is at rest (deleting the rig
+        # would otherwise drop it out of place), so build can be run again
+        if old.animation_data: old.animation_data.action = None
+        for pb in old.pose.bones: pb.matrix_basis.identity()
+        bpy.context.view_layer.update()
+        for c in [c for c in bpy.data.objects if c.parent == old and c.parent_type == 'BONE']:
+            mw = c.matrix_world.copy(); c.parent = head; c.parent_type = 'OBJECT'; c.matrix_world = mw
+        bpy.data.objects.remove(old, do_unlink=True)
     arm = bpy.data.armatures.new('Rig'); rig = bpy.data.objects.new('Rig', arm)
     bpy.context.scene.collection.objects.link(rig)
     rig.show_in_front = True; arm.display_type = 'OCTAHEDRAL'
@@ -98,6 +106,12 @@ def build(sex='male', weights=True):
         smooth_weights(body)
         palm_weights(body, rig)
         head_weights(body, head, L['chin'])
+        girdle_weights(body, L, yc)
+        flex_keys(body, rig)
+        # a joint bent far pinches the skin on its inside: a corrective smooth evens it out (only where it moved)
+        cs = body.modifiers.get('CorrectiveSmooth') or body.modifiers.new('CorrectiveSmooth', 'CORRECTIVE_SMOOTH')
+        cs.smooth_type = 'LENGTH_WEIGHTED'; cs.factor = 0.5; cs.iterations = 6; cs.use_only_smooth = False
+        cs.rest_source = 'ORCO'; cs.show_viewport = cs.show_render = True
         # what sits on the head moves with the head bone as it is
         for c in [c for c in bpy.data.objects if c.parent == head]:
             mw = c.matrix_world.copy()
@@ -223,14 +237,66 @@ def head_weights(body, head, chin):
     G = lambda n: groups.setdefault(n, head.vertex_groups.get(n) or head.vertex_groups.new(name=n))
     sm = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(min(1.0, max(0.0, (x - a) / (b - a))))
     hw = head.matrix_world
+    # how far each vertex lies up the mesh from the seam (the open lower rim of the head's skin): the neck blends over
+    # the first centimetres of it. By height it could not be told from the jaw (which rises towards the ears), and the
+    # mouth went with the neck when the head turned.
+    import heapq
+    me = head.data
+    uses = {}
+    for pl in me.polygons:
+        for e in pl.edge_keys: uses[e] = uses.get(e, 0) + 1
+    adj = {}
+    for (a, b) in uses: adj.setdefault(a, []).append(b); adj.setdefault(b, []).append(a)
+    co = [hw @ v.co for v in me.vertices]
+    dist = [9.0] * len(co); q = []
+    for (a, b), n in uses.items():
+        if n == 1 and co[a].z < chin and co[b].z < chin:
+            for i in (a, b):
+                if dist[i]: dist[i] = 0.0; q.append((0.0, i))
+    heapq.heapify(q)
+    while q:
+        d, i = heapq.heappop(q)
+        if d > dist[i] or d > 0.08: continue
+        for j in adj.get(i, ()):
+            nd = d + (co[i] - co[j]).length
+            if nd < dist[j]: dist[j] = nd; heapq.heappush(q, (nd, j))
     for v in head.data.vertices:
         p = hw @ v.co
-        f = sm(chin - 0.01, chin + 0.05, p.z)  # 0 at the seam, 1 from the jaw up
+        f = sm(0.006, 0.05, dist[v.index]) if p.z < chin + 0.02 else 1.0  # 0 at the seam, 1 some 5 cm up it (and all of the face)
         if f < 1:
             _, j, _ = kd.find(p)
             for g in body.data.vertices[j].groups:
                 if g.weight > 0.001: G(bnames[g.group]).add([v.index], g.weight * (1 - f), 'REPLACE')
         if f > 0: G('head').add([v.index], f, 'ADD')
+
+
+def girdle_weights(body, L, yc):
+    """Heat gives a shoulder bone about half of the breastbone's front, so a shrug would lift the middle of the chest.
+    How much of the trunk may go with the shoulder is the app's rule (src/body.js: girdle): in front from nothing at
+    the breastbone to all of it at the shoulder, behind the shoulder blade, on top the trapezius but not the neck,
+    nothing from the jaw up. A shoulder bone's weight above that goes over to the chest bone."""
+    sm = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(min(1.0, max(0.0, (x - a) / (b - a))))
+    S, tr, chin = L['S'], L['trunk'], L['chin']
+    chest_lo, chest_hi, neck_lo = tr[2] - 0.02, tr[3], tr[4] - 0.01
+    def girdle(x, y, z):  # app frame: y up, z forward
+        ax = abs(x); front = sm(-0.03, 0.03, z - S[2])
+        lat = sm(0.03, 0.12, ax) * (1 - front) + sm(0.015, 0.16, ax) * front
+        lo = sm(chest_lo - 0.08, chest_hi - 0.06, y) * (1 - front) + sm(chest_lo - 0.04, chest_hi - 0.02, y) * front
+        neck = sm(neck_lo - 0.03, neck_lo + 0.05, y) * (1 - sm(0.06, 0.13, ax))
+        head = sm(neck_lo + 0.01, neck_lo + 0.07, y)
+        return lat * lo * (1 - neck) * (1 - head)
+    gi = {vg.name: vg.index for vg in body.vertex_groups}
+    chest = body.vertex_groups['chest']
+    moved_total = 0.0
+    for v in body.data.vertices:
+        p = body.matrix_world @ v.co
+        g = girdle(p.x, p.z, yc - p.y)
+        moved = 0.0
+        for gr in v.groups:
+            if gr.group in (gi['shoulder.L'], gi['shoulder.R']) and gr.weight > g:
+                moved += gr.weight - g; gr.weight = g
+        if moved > 0: chest.add([v.index], moved, 'ADD'); moved_total += moved
+    return moved_total
 
 
 def flex_keys(body, rig, A=0.013):
@@ -358,6 +424,91 @@ def warmup(rig, fps=30, name='warmup'):
             pb.keyframe_insert('rotation_quaternion', frame=fr + 1)
     sc = bpy.context.scene
     sc.render.fps = fps; sc.frame_start = 1; sc.frame_end = total + 1
+    return act
+
+
+ROM = ['rest', 'relaxed', 'arms 90', 'arms up', 'elbows 140', 'squat', 'bend', 'shrug', 'head turn', 'fists']
+
+
+def pose_world(rig, W, fingers=0.0):
+    """Puts the rig in a pose given as turns of bones in the body's frame (x his left, y back, z up), each the whole
+    turn of that bone (its parent's included); a bone not named follows its parent. fingers: a curl, radians a joint."""
+    from mathutils import Quaternion
+    bones = rig.data.bones
+    def parent_turn(b):
+        p = b.parent
+        while p is not None and p.name not in W: p = p.parent
+        return W[p.name] if p is not None else Quaternion()
+    for pb in rig.pose.bones:
+        pb.rotation_mode = 'QUATERNION'; pb.location = (0, 0, 0)
+        b = bones[pb.name]
+        if pb.name in W:
+            B = b.matrix_local.to_quaternion()
+            pb.rotation_quaternion = B.inverted() @ parent_turn(b).inverted() @ W[pb.name] @ B
+        elif pb.name.split('.')[0] in FINGERS and fingers:
+            k = 0.6 if pb.name.startswith('thumb') else 1.0
+            pb.rotation_quaternion = Quaternion((1, 0, 0), -fingers * k)  # (negative about its x: towards the palm)
+        else:
+            pb.rotation_quaternion = Quaternion()
+
+
+def rom_pose(name):
+    """The turns (body frame) of one pose of the range of motion check."""
+    import math
+    from mathutils import Quaternion
+    r = math.radians; q = lambda ax, a: Quaternion(ax, r(a))
+    W = {}
+    arm = lambda abduct, flex=0.0, elbow=0.0, twist=0.0: [(s, q((0, 1, 0), -sx * abduct) @ q((1, 0, 0), -flex) @ q((0, 0, 1), sx * twist), sx, elbow) for s, sx in (('L', 1), ('R', -1))]
+    def arms(abduct, flex=0.0, elbow=0.0, twist=0.0):
+        # the shoulder blade turns with an arm raised far, a third of what goes past 30 degrees from the side (at rest the
+        # arm is some 28 degrees out): without it the arm alone pulls the chest up into a sail at the armpit
+        lift = max(0.0, abduct + 28 - 30) / 3 + max(0.0, flex - 30) / 4
+        for s, Q, sx, el in arm(abduct, flex, elbow, twist):
+            W[f'shoulder.{s}'] = q((0, 1, 0), -sx * lift)
+            W[f'upper_arm.{s}'] = Q; W[f'forearm.{s}'] = Q @ q((1, 0, 0), -el)
+    if name == 'relaxed':  # arms down by the sides, elbows soft: how someone stands
+        arms(-22, 4, 12, -10)
+    elif name == 'arms 90': arms(62)  # (at rest the arm is already some 28 degrees out)
+    elif name == 'arms up': arms(140)
+    elif name == 'elbows 140': arms(-10, 10, 140, -20)
+    elif name == 'squat':
+        W['hips'] = q((1, 0, 0), 25); W['spine'] = W['hips']; W['chest'] = W['hips']
+        for s in 'LR':
+            W[f'thigh.{s}'] = q((1, 0, 0), -95); W[f'shin.{s}'] = q((1, 0, 0), 35); W[f'foot.{s}'] = q((1, 0, 0), 0)
+        arms(-10, 70, 20)
+    elif name == 'bend':
+        W['spine'] = q((1, 0, 0), 20); W['chest'] = q((1, 0, 0), 40); W['neck'] = W['chest']; W['head'] = W['chest']
+    elif name == 'shrug':
+        for s, sx in (('L', 1), ('R', -1)):
+            W[f'shoulder.{s}'] = q((0, 1, 0), -sx * 18); W[f'upper_arm.{s}'] = W[f'shoulder.{s}'].slerp(Quaternion(), 0.85)
+    elif name == 'head turn':
+        W['neck'] = q((0, 0, 1), 40); W['head'] = q((0, 0, 1), 65)  # (most of the turn is the neck's)
+    return W
+
+
+def rom(rig, name='rom'):
+    """The range of motion check as an action, one pose a frame (ROM), each held for one frame."""
+    import math
+    act = bpy.data.actions.get(name)
+    if act: bpy.data.actions.remove(act)
+    rig.animation_data_create()
+    act = bpy.data.actions.new(name); rig.animation_data.action = act
+    pose_world(rig, {}); bpy.context.view_layer.update()
+    rest_low = min(min((rig.matrix_world @ rig.pose.bones[f'{b}.{s}'].tail).z for b in ('foot', 'toe') for s in 'LR'),
+                   min((rig.matrix_world @ rig.pose.bones[f'foot.{s}'].head).z - 0.07 for s in 'LR'))
+    for i, n in enumerate(ROM):
+        pose_world(rig, rom_pose(n), math.radians(80) if n == 'fists' else 0.0)
+        # standing on the ground: the lowest point of the feet goes to the floor
+        bpy.context.view_layer.update()
+        low = min((rig.matrix_world @ rig.pose.bones[f'{b}.{s}'].tail).z for b in ('foot', 'toe') for s in 'LR')
+        low = min(low, min((rig.matrix_world @ rig.pose.bones[f'foot.{s}'].head).z - 0.07 for s in 'LR'))
+        rig.pose.bones['hips'].location = rig.data.bones['hips'].matrix_local.to_3x3().inverted() @ Vector((0, 0, rest_low - low))
+        rig.pose.bones['hips'].keyframe_insert('location', frame=i + 1)
+        for pb in rig.pose.bones:
+            pb.keyframe_insert('rotation_quaternion', frame=i + 1)
+            for fc in [fc for fc in act.fcurves if fc.data_path.startswith(f'pose.bones["{pb.name}"]')] if hasattr(act, 'fcurves') else []:
+                for kp in fc.keyframe_points: kp.interpolation = 'CONSTANT'
+    bpy.context.scene.frame_start = 1; bpy.context.scene.frame_end = len(ROM)
     return act
 
 
