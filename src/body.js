@@ -1093,6 +1093,29 @@ export async function loadBody(sex, loader) {
       for (let i = 0; i < pos.count; i++) if (group[i] === g) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(q); if (d < bd) { bd = d; best = i; } }
       return best < 0 ? null : me[best];
     },
+    /** The same for many points at once (world, x y z after one another): the measure at each, -9 where the group has no skin near. */
+    partsAt(groupId, pts) {
+      const g = INDEX[groupId], me = measures[g], n = pts.length / 3, out = new Float32Array(n).fill(-9);
+      if (!me) return out;
+      const cell = 0.02, cells = new Map(), key = (x, y, z) => `${x},${y},${z}`;
+      for (let i = 0; i < pos.count; i++) if (group[i] === g) {
+        p.fromBufferAttribute(pos, i);
+        const k = key(Math.floor(p.x / cell), Math.floor(p.y / cell), Math.floor(p.z / cell));
+        (cells.get(k) || cells.set(k, []).get(k)).push(i);
+      }
+      const inv = mesh.matrixWorld.clone().invert(), q = new THREE.Vector3();
+      for (let j = 0; j < n; j++) {
+        q.set(pts[j * 3], pts[j * 3 + 1], pts[j * 3 + 2]).applyMatrix4(inv);
+        const cx = Math.floor(q.x / cell), cy = Math.floor(q.y / cell), cz = Math.floor(q.z / cell);
+        let best = -1, bd = Infinity;
+        for (let r = 1; r <= 3 && best < 0; r++) for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) {
+          const list = cells.get(key(cx + dx, cy + dy, cz + dz));
+          if (list) for (const i of list) { const d = p.fromBufferAttribute(pos, i).distanceToSquared(q); if (d < bd) { bd = d; best = i; } }
+        }
+        if (best >= 0) out[j] = me[best];
+      }
+      return out;
+    },
     /** The point of the skin of a group nearest a point in the world (of any skin, if the group has none), in the world. */
     skinNear(groupId, world) {
       const g = INDEX[groupId], q = mesh.worldToLocal(world.clone());

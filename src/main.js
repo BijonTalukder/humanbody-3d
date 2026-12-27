@@ -498,9 +498,11 @@ let insideOn = false, litNow = {};
 let muscleTints = new Map();
 const coveredOf = new Map();
 let throughTitles = new Set(); // muscles of the lit group that lie under another of them: drawn through it
-function tintsFor(id, titles) {
+function tintsFor(id, titles, parts = false) {
   const base = new THREE.Color(GROUP_COLOUR[id] || 0xff5a36).getHSL({}), out = new Map();
-  const steps = [[0, 0], [0.055, 0.06], [-0.055, -0.07], [0.1, 0.1]]; // hue, lightness: far enough apart to be told from one another under the skin
+  // hue, lightness: far enough apart to be told from one another under the skin. The parts of one muscle (upper,
+  // mid, lower chest) touch along their whole length, so theirs are further apart still.
+  const steps = parts ? [[0.1, 0.15], [0, 0], [-0.09, -0.13], [0.18, 0.2]] : [[0, 0], [0.075, 0.1], [-0.07, -0.09], [0.14, 0.16]];
   titles.forEach((t, i) => { const [h, l] = steps[i % steps.length]; out.set(t, new THREE.Color().setHSL((base.h + h + 1) % 1, Math.min(Math.max(base.s, 0.6), 0.75), THREE.MathUtils.clamp(base.l + l, 0.38, 0.66))); });
   return out;
 }
@@ -529,6 +531,40 @@ function paintPiece(m, c) {
   const r = Math.max(1, Math.round(c.r * 255)), g = Math.round(c.g * 255), b = Math.round(c.b * 255);
   for (let i = 0, d = a.array; i < d.length; i += 4) { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
   a.needsUpdate = true;
+}
+/**
+ * A piece of a group trained in parts (upper, mid, lower chest) in the colours of those parts, vertex by vertex: each
+ * vertex takes the part of the skin nearest it, blended across the borders as the skin's bands are. With one part
+ * picked, that part is in its colour and the rest of the piece is dim. base: the flesh the colours are laid over.
+ */
+const partTmp = [new THREE.Color(), new THREE.Color(), new THREE.Color()];
+function paintParts(m, shown, pick, base, k) {
+  const id = shown.id, parts = shown.parts, borders = parts.slice(1).map((q) => q.range[0]);
+  const cols = parts.map((q, i) => partTmp[i].copy(base).lerp(muscleTints.get(`${id}/${q.id}`) || base, k));
+  const at = pick ? parts.findIndex((q) => q.id === pick) : -1, hex = `${id}|${pick}|${cols.map((c) => c.getHexString()).join()}`;
+  if (m.userData.tintHex === hex) return;
+  paintPiece(m, base); // makes the attribute (and its fourth, the place along the piece)
+  m.userData.tintHex = hex;
+  let pm = m.userData.partM;
+  if (!pm || pm.id !== id) {
+    const P = m.geometry.attributes.position, n = P.count, w = new Float32Array(n * 3), v = new THREE.Vector3();
+    m.updateWorldMatrix(true, false);
+    for (let i = 0; i < n; i++) { v.fromBufferAttribute(P, i).applyMatrix4(m.matrixWorld); w[i * 3] = v.x; w[i * 3 + 1] = v.y; w[i * 3 + 2] = v.z; }
+    pm = m.userData.partM = { id, t: body.partsAt(id, w) };
+  }
+  const ss = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }, S = 0.04;
+  const d = m.geometry.attributes.aTint.array, c = new THREE.Color(), dim = new THREE.Color(), hsl = {};
+  for (let i = 0; i < pm.t.length; i++) {
+    const t = pm.t[i];
+    // how much of each part, lowest first
+    const s1 = ss(borders[0] - S, borders[0] + S, t), s2 = borders.length > 1 ? ss(borders[1] - S, borders[1] + S, t) : 0;
+    const wt = [1 - s1, s1 * (1 - s2), s2];
+    c.copy(cols[0]).lerp(cols[1] || cols[0], s1);
+    if (cols[2]) c.lerp(cols[2], s2);
+    if (at >= 0) { c.getHSL(hsl); dim.setHSL(hsl.h, hsl.s * 0.45, hsl.l * 0.66); c.copy(dim).lerp(cols[at], wt[at]); }
+    d[i * 4] = Math.max(1, Math.round(c.r * 255)); d[i * 4 + 1] = Math.round(c.g * 255); d[i * 4 + 2] = Math.round(c.b * 255);
+  }
+  m.geometry.attributes.aTint.needsUpdate = true;
 }
 /**
  * Flesh behind the pieces: the body itself drawn once more in the colour of flesh, a little inside the skin and - in
@@ -590,6 +626,7 @@ function showInside(w = litNow) {
         if (r.kind === 'muscle' && !own && muscleTints.size && !partsShown) paintPiece(m, tmpTint2.multiplyScalar(0.92)); // nearly the pure colour: the same as its dot, its line and its name
         // one muscle picked: the window in the skin stays that of its group, the same as before the tap; the other muscles in it go grey
         if (selMuscle && rid !== selMuscle.title && r.kind === 'muscle') { const hsl = tmpTint2.getHSL({}); paintPiece(m, tmpTint2.setHSL(hsl.h, hsl.s * 0.45, hsl.l * 0.66)); } // the others: still flesh, dim and dull (grey would read as dead)
+        if (partsShown && partsShown.id === pieceGroup.get(m) && r.kind === 'muscle' && !selMuscle) paintParts(m, partsShown, selPart, tmpTint.set(FIT_LOOK.muscle), 0.74); // the parts of the muscle, each in the colour of its dot
         const thru = throughTitles.has(rid) && !(selMuscle && rid !== selMuscle.title);
         m.material = thru ? g.userData.through : g.userData.material; m.renderOrder = thru ? 0.2 : 0; }
     }
@@ -997,7 +1034,7 @@ function startGather(id, side) {
   if (!list.length) list = groupMuscles(id, side || 1).filter((m) => m.dot);
   if (list.length < 2) return;
   const colour = `#${(GROUP_COLOUR[id] || 0xff5a36).toString(16).padStart(6, '0')}`;
-  muscleTints = tintsFor(id, list.map((m) => m.title));
+  muscleTints = tintsFor(id, list.map((m) => m.title), !!partsShown);
   throughTitles = new Set(list.filter((m) => m.covered).map((m) => m.title));
   showInside();
   relight();
